@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Floorplan tracing overlay</title>
+    <style>
+      body { margin: 0; font: 13px system-ui, sans-serif; background: #eee; }
+      #controls { position: sticky; top: 0; z-index: 1; display: flex; gap: 16px; flex-wrap: wrap;
+                  align-items: center; padding: 8px 12px; background: #fff; border-bottom: 1px solid #ccc; }
+      #controls label { display: flex; gap: 6px; align-items: center; }
+      #controls output { min-width: 4.5em; font-variant-numeric: tabular-nums; }
+      #legend span { display: inline-block; width: 12px; height: 12px; vertical-align: middle; margin: 0 4px 0 10px; }
+      canvas { display: block; margin: 8px; background: #fff; }
+    </style>
+  </head>
+  <body>
+    <div id="controls">
+      <label>scale (px/m) <input id="scale" type="range" min="60" max="140" step="0.01" /><output for="scale"></output></label>
+      <label>x offset (px) <input id="offX" type="range" min="0" max="1200" step="0.5" /><output for="offX"></output></label>
+      <label>y offset (px) <input id="offY" type="range" min="0" max="1200" step="0.5" /><output for="offY"></output></label>
+      <label>image opacity <input id="opacity" type="range" min="0" max="1" step="0.05" /><output for="opacity"></output></label>
+      <button id="reset" type="button">reset</button>
+      <span id="legend">
+        <span style="background: rgba(220, 0, 110, 0.6)"></span>structural
+        <span style="background: rgba(0, 110, 255, 0.45)"></span>wall
+        <span style="background: #0a0"></span>open
+        <span style="background: #d00"></span>closed
+      </span>
+    </div>
+    <canvas id="c"></canvas>
+    <script type="module" src="./overlay.ts"></script>
+  </body>
+</html>
