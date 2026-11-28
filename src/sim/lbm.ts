@@ -21,11 +21,21 @@ export interface SolverParams {
   tau0?: number; // override units.tau0
   wrap?: boolean; // periodic indexing, tests only
   bodyForce?: [number, number, number]; // lattice units
+  /**
+   * setWind changes the inlet velocity linearly over this many simulated seconds (default 4).
+   * An instant change launches a pressure pulse of about u/c_s that the reflecting
+   * equilibrium boundaries and near-inviscid air never damp, and it drives Mach-0.5+ jets.
+   */
+  windRampS?: number;
 }
+
+type Vec3 = [number, number, number];
 
 const WG = 64;
 const MAX_GROUPS = 65535;
-const PARAMS_BYTES = 48;
+const PARAMS_BYTES = 64;
+const WIND_OFFSET = 48;
+const RAMP_CHUNK = 10; // steps per submit while the wind is ramping
 
 export class LbmSolver {
   readonly grid: Grid;
@@ -38,9 +48,18 @@ export class LbmSolver {
   private readonly stepPipeline: GPUComputePipeline;
   private readonly stepGroups: [GPUBindGroup, GPUBindGroup];
   private readonly gatherPipeline: GPUComputePipeline;
+  private readonly reinitRhoPipeline: GPUComputePipeline;
+  private readonly reinitApplyPipeline: GPUComputePipeline;
+  private readonly reinitLinksPipeline: GPUComputePipeline;
+  private readonly packedTypes: Uint32Array<ArrayBuffer>;
   private readonly dispatch: [number, number];
   private readonly restField: Float32Array<ArrayBuffer>;
   private time = 0;
+  private readonly rampSteps: number;
+  private windFrom: Vec3 = [0, 0, 0];
+  private windTo: Vec3 = [0, 0, 0];
+  private rampStart = 0;
+  private windOnGpu: Vec3 = [0, 0, 0];
 
   private constructor(device: GPUDevice, grid: Grid, params: SolverParams, module: GPUShaderModule) {
     this.device = device;
@@ -48,8 +67,9 @@ export class LbmSolver {
     const n = (this.n = grid.nx * grid.ny * grid.nz);
     const S = GPUBufferUsage.STORAGE, D = GPUBufferUsage.COPY_DST, R = GPUBufferUsage.COPY_SRC;
 
+    this.rampSteps = Math.max(0, Math.round((params.windRampS ?? 4) * params.units.stepsPerSecond));
     this.F = device.createBuffer({ label: 'lbm F', size: 19 * n * 4, usage: S | D | R });
-    const packed = new Uint32Array(Math.ceil(n / 4));
+    const packed = (this.packedTypes = new Uint32Array(Math.ceil(n / 4)));
     new Uint8Array(packed.buffer).set(grid.cellType);
     this.types = device.createBuffer({ label: 'lbm types', size: packed.byteLength, usage: S | D });
     device.queue.writeBuffer(this.types, 0, packed);
@@ -74,6 +94,7 @@ export class LbmSolver {
       f[7] = params.cs ?? 0.16;
       f[8] = force[0]; f[9] = force[1]; f[10] = force[2];
       u[11] = gx * WG;
+      // f[12..14] = wind (set by setWind), f[15] padding
       const gpu = device.createBuffer({ label: `lbm params ${parity}`, size: PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | D });
       device.queue.writeBuffer(gpu, 0, buf);
       return gpu;
@@ -115,6 +136,22 @@ export class LbmSolver {
       compute: { module, entryPoint: 'gatherMain' },
     });
 
+    this.reinitRhoPipeline = device.createComputePipeline({
+      label: 'lbm reinit rho',
+      layout: 'auto',
+      compute: { module, entryPoint: 'reinitRhoMain' },
+    });
+    this.reinitApplyPipeline = device.createComputePipeline({
+      label: 'lbm reinit apply',
+      layout: 'auto',
+      compute: { module, entryPoint: 'reinitApplyMain' },
+    });
+    this.reinitLinksPipeline = device.createComputePipeline({
+      label: 'lbm reinit links',
+      layout: 'auto',
+      compute: { module, entryPoint: 'reinitLinksMain' },
+    });
+
     this.reset();
   }
 
@@ -142,7 +179,31 @@ export class LbmSolver {
   }
 
   step(n: number): void {
-    if (n <= 0) return;
+    while (n > 0) {
+      const ramping = this.time < this.rampStart + this.rampSteps;
+      const k = ramping ? Math.min(n, RAMP_CHUNK) : n;
+      this.writeWind(ramping ? this.windAt(this.time + k / 2) : this.windTo);
+      this.encodeSteps(k);
+      n -= k;
+    }
+  }
+
+  /** Inlet velocity in effect at step t of the current ramp. */
+  private windAt(t: number): Vec3 {
+    const a = this.rampSteps > 0 ? Math.min(1, Math.max(0, (t - this.rampStart) / this.rampSteps)) : 1;
+    const [f, g] = [this.windFrom, this.windTo];
+    return [f[0] + a * (g[0] - f[0]), f[1] + a * (g[1] - f[1]), f[2] + a * (g[2] - f[2])];
+  }
+
+  private writeWind(w: Vec3): void {
+    const o = this.windOnGpu;
+    if (o[0] === w[0] && o[1] === w[1] && o[2] === w[2]) return;
+    this.windOnGpu = [w[0], w[1], w[2]];
+    const buf = new Float32Array(w);
+    for (const p of this.params) this.device.queue.writeBuffer(p, WIND_OFFSET, buf);
+  }
+
+  private encodeSteps(n: number): void {
     const enc = this.device.createCommandEncoder({ label: 'lbm steps' });
     const pass = enc.beginComputePass({ label: 'lbm steps' });
     pass.setPipeline(this.stepPipeline);
@@ -153,6 +214,99 @@ export class LbmSolver {
     pass.end();
     this.device.queue.submit([enc.finish()]);
     this.time += n;
+  }
+
+  /**
+   * Uniform INLET velocity (lattice units), reached linearly over `windRampS` from the
+   * current value. Caller also runs assignWindBoundaries + setCellTypes.
+   */
+  setWind(uLattice: [number, number, number]): void {
+    this.windFrom = this.windAt(this.time);
+    this.windTo = [uLattice[0], uLattice[1], uLattice[2]];
+    this.rampStart = this.time;
+  }
+
+  /**
+   * Sets the type of each cell in `indices` (CPU grid copy and GPU), then reinitialises the
+   * cells whose type actually changed to rest equilibrium at the mean density of their FLUID
+   * neighbours. The GPU-side copy decides what changed, since callers such as setOpening and
+   * assignWindBoundaries have usually written grid.cellType already.
+   */
+  setCellTypes(indices: Uint32Array, types: Uint8Array): void {
+    if (types.length !== indices.length) {
+      throw new RangeError(`setCellTypes: ${indices.length} indices but ${types.length} types`);
+    }
+    const { cellType } = this.grid;
+    const bytes = new Uint8Array(this.packedTypes.buffer);
+    const changed: number[] = [];
+    let lo = Infinity, hi = -1;
+    for (let k = 0; k < indices.length; k++) {
+      const c = indices[k];
+      if (c >= this.n) throw new RangeError(`setCellTypes: cell ${c} outside 0..${this.n - 1}`);
+      const t = types[k];
+      cellType[c] = t;
+      if (bytes[c] === t) continue;
+      bytes[c] = t;
+      this.restField[4 * c + 3] = t === CellType.SOLID ? 0 : 1;
+      changed.push(c);
+      lo = Math.min(lo, c >> 2);
+      hi = Math.max(hi, c >> 2);
+    }
+    const count = changed.length;
+    if (count === 0) return;
+    const d = this.device;
+    d.queue.writeBuffer(this.types, lo * 4, this.packedTypes, lo, hi - lo + 1);
+
+    const p = this.time % 2; // the next step reads fields[p] as fieldPrev
+    const idxBuf = d.createBuffer({ label: 'lbm reinit idx', size: count * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(idxBuf, 0, Uint32Array.from(changed));
+    const rhoBuf = d.createBuffer({ label: 'lbm reinit rho', size: count * 4, usage: GPUBufferUsage.STORAGE });
+    const rhoGroup = d.createBindGroup({
+      layout: this.reinitRhoPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.params[p] } },
+        { binding: 2, resource: { buffer: this.types } },
+        { binding: 3, resource: { buffer: this.fields[p] } },
+        { binding: 5, resource: { buffer: idxBuf } },
+        { binding: 6, resource: { buffer: rhoBuf } },
+      ],
+    });
+    const applyGroup = d.createBindGroup({
+      layout: this.reinitApplyPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.params[p] } },
+        { binding: 1, resource: { buffer: this.F } },
+        { binding: 3, resource: { buffer: this.fields[p] } },
+        { binding: 4, resource: { buffer: this.fields[1 - p] } },
+        { binding: 5, resource: { buffer: idxBuf } },
+        { binding: 6, resource: { buffer: rhoBuf } },
+      ],
+    });
+    const linksGroup = d.createBindGroup({
+      layout: this.reinitLinksPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.params[p] } },
+        { binding: 1, resource: { buffer: this.F } },
+        { binding: 5, resource: { buffer: idxBuf } },
+        { binding: 6, resource: { buffer: rhoBuf } },
+      ],
+    });
+    const groups = Math.ceil(count / WG);
+    const enc = d.createCommandEncoder({ label: 'lbm reinit' });
+    const pass = enc.beginComputePass({ label: 'lbm reinit' });
+    pass.setPipeline(this.reinitRhoPipeline);
+    pass.setBindGroup(0, rhoGroup);
+    pass.dispatchWorkgroups(groups);
+    pass.setPipeline(this.reinitApplyPipeline);
+    pass.setBindGroup(0, applyGroup);
+    pass.dispatchWorkgroups(groups);
+    pass.setPipeline(this.reinitLinksPipeline);
+    pass.setBindGroup(0, linksGroup);
+    pass.dispatchWorkgroups(groups);
+    pass.end();
+    d.queue.submit([enc.finish()]);
+    idxBuf.destroy();
+    rhoBuf.destroy();
   }
 
   readField(): Promise<Float32Array> {
@@ -202,6 +356,9 @@ export class LbmSolver {
     this.device.queue.submit([enc.finish()]);
     for (const f of this.fields) this.device.queue.writeBuffer(f, 0, this.restField);
     this.time = 0;
+    // Air is at rest again: ramp the wind up from zero.
+    this.windFrom = [0, 0, 0];
+    this.rampStart = 0;
   }
 
   private async readRange(src: GPUBuffer, offset: number, size: number): Promise<Float32Array> {

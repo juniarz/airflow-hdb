@@ -1,8 +1,9 @@
 import raw from '../../src/plan/floorplan.json';
-import { validateFloorplan } from '../../src/plan/schema';
-import { CellType, idx, voxelize, type Grid } from '../../src/plan/voxelize';
+import { validateFloorplan, type Floorplan } from '../../src/plan/schema';
+import { CellType, idx, setOpening, voxelize, type Grid } from '../../src/plan/voxelize';
+import { assignWindBoundaries, windVectorPlan } from '../../src/sim/boundaries';
 import { LbmSolver } from '../../src/sim/lbm';
-import { makeUnits } from '../../src/sim/units';
+import { makeUnits, type Units } from '../../src/sim/units';
 
 declare global {
   interface Window {
@@ -30,12 +31,72 @@ function getDevice(): Promise<GPUDevice> {
   return devicePromise;
 }
 
-/** Step in chunks so no single submit runs long enough to trip a GPU watchdog. */
-async function run(device: GPUDevice, solver: LbmSolver, steps: number, chunk = 200) {
+/**
+ * Step in chunks so no single submit runs long enough to trip a GPU watchdog,
+ * waiting for the queue every `awaitEvery` chunks (and at the end).
+ */
+async function run(device: GPUDevice, solver: LbmSolver, steps: number, chunk = 250, awaitEvery = 4) {
+  let chunks = 0;
   for (let done = 0; done < steps; done += chunk) {
     solver.step(Math.min(chunk, steps - done));
-    await device.queue.onSubmittedWorkDone();
+    if (++chunks % awaitEvery === 0) await device.queue.onSubmittedWorkDone();
   }
+  await device.queue.onSubmittedWorkDone();
+}
+
+interface FlatSim {
+  device: GPUDevice;
+  plan: Floorplan;
+  grid: Grid;
+  units: Units;
+  solver: LbmSolver;
+}
+
+/** Real flat at 10 cm with Smagorinsky on; wind boundaries assigned for `fromDeg` and wind set to `speed` m/s. */
+async function flatSim(speed: number, fromDeg: number, allOpen = false): Promise<FlatSim> {
+  const device = await getDevice();
+  const plan = validateFloorplan(raw);
+  const grid = voxelize(plan, 0.1);
+  const units = makeUnits(0.1);
+  const solver = await LbmSolver.create(device, grid, { units });
+  if (allOpen) {
+    plan.openings.forEach((op, o) => {
+      if (op.initiallyOpen) return;
+      const { indices, types } = setOpening(grid, plan, o, true);
+      solver.setCellTypes(indices, types);
+    });
+  }
+  applyWind(solver, plan, units, speed, fromDeg);
+  return { device, plan, grid, units, solver };
+}
+
+/** assignWindBoundaries + setCellTypes + setWind for a wind of `speed` m/s from compass bearing `fromDeg`. */
+function applyWind(solver: LbmSolver, plan: Floorplan, units: Units, speed: number, fromDeg: number): number {
+  const dir = windVectorPlan(fromDeg, plan.northAngleDeg);
+  const changed = assignWindBoundaries(solver.grid, dir);
+  const types = new Uint8Array(changed.length);
+  for (let n = 0; n < changed.length; n++) types[n] = solver.grid.cellType[changed[n]];
+  solver.setCellTypes(changed, types);
+  const s = speed / units.uScale;
+  solver.setWind([s * dir[0], s * dir[1], 0]);
+  return changed.length;
+}
+
+/** Non-finite count over non-SOLID cells; max |u| (lattice) and sum rho over FLUID cells. */
+function scan(grid: Grid, field: Float32Array) {
+  let nonFinite = 0, maxU = 0, mass = 0;
+  for (let c = 0; c < grid.cellType.length; c++) {
+    const t = grid.cellType[c];
+    if (t === CellType.SOLID) continue;
+    const s = Math.hypot(field[4 * c], field[4 * c + 1], field[4 * c + 2]);
+    const rho = field[4 * c + 3];
+    if (!Number.isFinite(s) || !Number.isFinite(rho)) { nonFinite++; continue; }
+    if (t === CellType.FLUID) {
+      maxU = Math.max(maxU, s);
+      mass += rho;
+    }
+  }
+  return { nonFinite, maxU: nonFinite ? Infinity : maxU, mass };
 }
 
 function emptyGrid(nx: number, ny: number, nz: number): Grid {
@@ -57,10 +118,14 @@ window.gpuTests = {
     };
   },
 
-  async rest() {
+  async rest(opts: { boundaries?: boolean } = {}) {
     const device = await getDevice();
-    const grid = voxelize(validateFloorplan(raw), 0.1);
-    const solver = await LbmSolver.create(device, grid, { units: makeUnits(0.1) });
+    const plan = validateFloorplan(raw);
+    const grid = voxelize(plan, 0.1);
+    const units = makeUnits(0.1);
+    const solver = await LbmSolver.create(device, grid, { units });
+    let changedCells = 0;
+    if (opts.boundaries) changedCells = applyWind(solver, plan, units, 0, 225);
     const fluidMass = (field: Float32Array) => {
       let m = 0;
       for (let c = 0; c < grid.cellType.length; c++) if (grid.cellType[c] === CellType.FLUID) m += field[4 * c + 3];
@@ -79,7 +144,7 @@ window.gpuTests = {
     }
     const m1 = fluidMass(field);
     return {
-      nx: grid.nx, ny: grid.ny, nz: grid.nz, t: solver.t,
+      nx: grid.nx, ny: grid.ny, nz: grid.nz, t: solver.t, changedCells,
       maxSpeed: nonFinite ? Infinity : maxSpeed,
       massDrift: Math.abs(m1 - m0) / m0,
       nonFinite,
@@ -114,6 +179,77 @@ window.gpuTests = {
       profile.push(field[4 * idx(grid, 0, 0, k)]);
     }
     return { t: solver.t, uMax, uCentre: field[4 * idx(grid, 0, 0, 16)], maxRelError, profile };
+  },
+
+  async stability(opts: { speed: number; fromDeg: number; steps: number }) {
+    const { device, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg, true);
+    await device.queue.onSubmittedWorkDone();
+    const t0 = performance.now();
+    await run(device, solver, opts.steps);
+    const elapsedMs = performance.now() - t0;
+    const r = scan(grid, await solver.readField());
+    const simulatedS = opts.steps * units.dt;
+    return {
+      t: solver.t, nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale,
+      elapsedMs, simulatedS, realTimeFactor: simulatedS / (elapsedMs / 1000),
+      mlups: (grid.cellType.length * opts.steps) / (elapsedMs * 1000),
+    };
+  },
+
+  async indoorWind(opts: { speed: number; fromDeg: number; seconds: number; room: string; k: number }) {
+    const { device, plan, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg);
+    const steps = Math.round(opts.seconds * units.stepsPerSecond);
+    await run(device, solver, steps);
+    const r = scan(grid, await solver.readField());
+    const roomTag = plan.rooms.findIndex((x) => x.id === opts.room) + 1;
+    if (roomTag === 0) throw new Error(`no room ${opts.room}`);
+    const slice = await solver.readSlice(opts.k);
+    const plane = grid.nx * grid.ny;
+    let sum = 0, count = 0;
+    for (let c = 0; c < plane; c++) {
+      const g = c + opts.k * plane;
+      if (grid.roomId[g] !== roomTag || grid.cellType[g] !== CellType.FLUID) continue;
+      sum += Math.hypot(slice[4 * c], slice[4 * c + 1], slice[4 * c + 2]);
+      count++;
+    }
+    return { t: solver.t, cells: count, meanSpeedMs: (sum / count) * units.uScale, nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale };
+  },
+
+  async toggleStorm(opts: { speed: number; fromDeg: number; toggles: number; steps: number; control?: boolean; spinup?: number }) {
+    // control: same run without toggling; spinup: steps of wind before the storm starts (diagnostics).
+    const { device, plan, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg);
+    if (opts.spinup) await run(device, solver, opts.spinup);
+    const m0 = scan(grid, await solver.readField()).mass;
+    const open = plan.openings.map((o) => o.initiallyOpen);
+    const per = Math.round(opts.steps / opts.toggles);
+    let changedCells = 0; // cells setOpening reported (includes casement cells that stay SOLID)
+    for (let r = 0; r < opts.toggles; r++) {
+      for (let o = 0; o < open.length && !opts.control; o++) {
+        open[o] = !open[o];
+        const { indices, types } = setOpening(grid, plan, o, open[o]);
+        solver.setCellTypes(indices, types);
+        changedCells += indices.length;
+      }
+      await run(device, solver, per);
+    }
+    const r = scan(grid, await solver.readField());
+    return {
+      t: solver.t, changedCells, nonFinite: r.nonFinite,
+      massDrift: Math.abs(r.mass - m0) / m0, maxSpeedMs: r.maxU * units.uScale,
+    };
+  },
+
+  async windChange(opts: { speed: number; fromDeg: number; toDeg: number; stepsBefore: number; stepsAfter: number }) {
+    const { device, plan, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg);
+    await run(device, solver, opts.stepsBefore);
+    const mid = scan(grid, await solver.readField());
+    const changedCells = applyWind(solver, plan, units, opts.speed, opts.toDeg);
+    await run(device, solver, opts.stepsAfter);
+    const r = scan(grid, await solver.readField());
+    return {
+      t: solver.t, changedCells, nonFiniteMid: mid.nonFinite, maxSpeedMidMs: mid.maxU * units.uScale,
+      nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale,
+    };
   },
 };
 window.gpuReady = true;

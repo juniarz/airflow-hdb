@@ -2,8 +2,9 @@
 // `C` and `W` are prepended at load time by wgslConstants() (src/sim/d3q19.ts).
 //
 // Populations are SoA, F[i*N + n], and hold the shifted value f_i - w_i.
-// Cell types: 0 FLUID, 1 SOLID, 2 INLET, 3 OUTLET, 4 SLIP. In this kernel every
-// non-SOLID type behaves as FLUID (boundary branch is added later).
+// Cell types: 0 FLUID, 1 SOLID, 2 INLET, 3 OUTLET, 4 SLIP. Boundary cells (INLET,
+// OUTLET, SLIP: the outermost layer) skip load and collision: they store feq(rho_b, u_b)
+// built from the nearest interior cell m in fieldPrev.
 
 struct Params {
   nx: u32,
@@ -16,9 +17,13 @@ struct Params {
   cs: f32,      // Smagorinsky constant
   force: vec3<f32>,
   rowStride: u32, // cells per dispatch row (groupsX * 64)
+  wind: vec3<f32>, // INLET velocity, lattice units
 };
 
+const FLUID: u32 = 0u;
 const SOLID: u32 = 1u;
+const INLET: u32 = 2u;
+const OUTLET: u32 = 3u;
 const NONE: u32 = 0xffffffffu;
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -51,11 +56,26 @@ fn neighbour(x: i32, y: i32, z: i32, d: vec3<i32>) -> u32 {
   return u32(a) + P.nx * (u32(b) + P.ny * u32(c));
 }
 
+// Shifted equilibrium w_i * (drho + rho * (3cu + 4.5cu^2 - 1.5u^2)) for all 19 directions.
+fn equilibrium(rho: f32, u: vec3<f32>) -> array<f32, 19> {
+  var c = C;
+  var w = W;
+  var feq: array<f32, 19>;
+  let drho = rho - 1.0;
+  let usq = dot(u, u);
+  for (var i = 0u; i < 19u; i++) {
+    let cu = dot(vec3<f32>(c[i]), u);
+    feq[i] = w[i] * (drho + rho * (3.0 * cu + 4.5 * cu * cu - 1.5 * usq));
+  }
+  return feq;
+}
+
 @compute @workgroup_size(64)
 fn stepMain(@builtin(global_invocation_id) gid: vec3<u32>) {
   let n = gid.x + gid.y * P.rowStride;
   if (n >= P.n) { return; }
-  if (cellType(n) == SOLID) { return; }
+  let type_n = cellType(n);
+  if (type_n == SOLID) { return; }
 
   // Function-scope copies: dynamic indexing of module-scope const arrays is not portable.
   var c = C;
@@ -67,71 +87,94 @@ fn stepMain(@builtin(global_invocation_id) gid: vec3<u32>) {
   let z = i32(n / (P.nx * P.ny));
   let even = P.parity == 0u;
 
-  // ---- load (esoteric pull) ----
   var f: array<f32, 19>;
   var j: array<u32, 19>; // j[i] = n + C[i] for odd i (NONE if out of range)
-  f[0] = F[n];
   for (var i = 1u; i < 19u; i += 2u) {
-    let ji = neighbour(x, y, z, c[i]);
-    let src = neighbour(x, y, z, c[i + 1u]); // source of f[i] = n - C[i]
-    j[i] = ji;
+    j[i] = neighbour(x, y, z, c[i]);
+  }
 
-    // f[i] arrives from n - C[i]; it lives in this cell's own slots.
-    var slotI = select(i, i + 1u, even);
-    if (src == NONE || cellType(src) == SOLID) {
-      slotI = select(i + 1u, i, even); // flip parity: our own outgoing f[i+1] from last step
+  var uOut: vec3<f32>;
+  var rhoOut: f32;
+
+  if (type_n != FLUID) {
+    // ---- boundary: equilibrium from the nearest interior cell m (previous step) ----
+    let mx = u32(clamp(x, 1, i32(P.nx) - 2));
+    let my = u32(clamp(y, 1, i32(P.ny) - 2));
+    let mz = u32(clamp(z, 1, i32(P.nz) - 2));
+    let m = mx + P.nx * (my + P.ny * mz);
+    var fm = fieldPrev[m];
+    if (cellType(m) == SOLID) { fm = vec4<f32>(0.0, 0.0, 0.0, 1.0); } // no interior state: rest
+    if (type_n == INLET) {
+      rhoOut = fm.w; uOut = P.wind;
+    } else if (type_n == OUTLET) {
+      rhoOut = 1.0; uOut = fm.xyz;
+    } else { // SLIP
+      rhoOut = fm.w; uOut = vec3<f32>(fm.x, fm.y, 0.0);
     }
-    f[i] = F[slotI * N + n];
+    f = equilibrium(rhoOut, uOut);
+  } else {
+    // ---- load (esoteric pull) ----
+    f[0] = F[n];
+    for (var i = 1u; i < 19u; i += 2u) {
+      let ji = j[i];
+      let src = neighbour(x, y, z, c[i + 1u]); // source of f[i] = n - C[i]
 
-    // f[i+1] arrives from j_i; it lives in the neighbour's slots.
-    if (ji == NONE) {
-      // No memory to bounce through; mirror the incoming opposite population.
-      f[i + 1u] = f[i];
-    } else {
-      var slotJ = select(i + 1u, i, even);
-      if (cellType(ji) == SOLID) {
-        slotJ = select(i, i + 1u, even); // flip parity: what we sent into the wall last step
+      // f[i] arrives from n - C[i]; it lives in this cell's own slots.
+      var slotI = select(i, i + 1u, even);
+      if (src == NONE || cellType(src) == SOLID) {
+        slotI = select(i + 1u, i, even); // flip parity: our own outgoing f[i+1] from last step
       }
-      f[i + 1u] = F[slotJ * N + ji];
+      f[i] = F[slotI * N + n];
+
+      // f[i+1] arrives from j_i; it lives in the neighbour's slots.
+      if (ji == NONE) {
+        // Unreachable on real grids (outer layer is boundary or SOLID); kept memory-safe.
+        f[i + 1u] = f[i];
+      } else {
+        var slotJ = select(i + 1u, i, even);
+        if (cellType(ji) == SOLID) {
+          slotJ = select(i, i + 1u, even); // flip parity: what we sent into the wall last step
+        }
+        f[i + 1u] = F[slotJ * N + ji];
+      }
     }
-  }
 
-  // ---- moments (shifted: rho = 1 + sum f) with Guo half-force ----
-  var drho = 0.0;
-  var mom = vec3<f32>(0.0);
-  for (var i = 0u; i < 19u; i++) {
-    drho += f[i];
-    mom += f[i] * vec3<f32>(c[i]);
-  }
-  let rho = 1.0 + drho;
-  let Fb = P.force;
-  let u = (mom + 0.5 * Fb) / rho;
-  let usq = dot(u, u);
+    // ---- moments (shifted: rho = 1 + sum f) with Guo half-force ----
+    var drho = 0.0;
+    var mom = vec3<f32>(0.0);
+    for (var i = 0u; i < 19u; i++) {
+      drho += f[i];
+      mom += f[i] * vec3<f32>(c[i]);
+    }
+    let rho = 1.0 + drho;
+    let Fb = P.force;
+    let u = (mom + 0.5 * Fb) / rho;
 
-  // Equilibrium (shifted) and non-equilibrium stress.
-  var feq: array<f32, 19>;
-  var pxx = 0.0; var pyy = 0.0; var pzz = 0.0;
-  var pxy = 0.0; var pxz = 0.0; var pyz = 0.0;
-  for (var i = 0u; i < 19u; i++) {
-    let ci = vec3<f32>(c[i]);
-    let cu = dot(ci, u);
-    feq[i] = w[i] * (drho + rho * (3.0 * cu + 4.5 * cu * cu - 1.5 * usq));
-    let fneq = f[i] - feq[i];
-    pxx += ci.x * ci.x * fneq; pyy += ci.y * ci.y * fneq; pzz += ci.z * ci.z * fneq;
-    pxy += ci.x * ci.y * fneq; pxz += ci.x * ci.z * fneq; pyz += ci.y * ci.z * fneq;
-  }
-  let Q = sqrt(pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz));
-  let tau0 = P.tau0;
-  let tau = 0.5 * (tau0 + sqrt(tau0 * tau0 + 18.0 * sqrt(2.0) * P.cs * P.cs * Q / rho));
-  let omega = 1.0 / tau;
-  let srcScale = 1.0 - 0.5 * omega;
+    // Equilibrium (shifted) and non-equilibrium stress.
+    let feq = equilibrium(rho, u);
+    var pxx = 0.0; var pyy = 0.0; var pzz = 0.0;
+    var pxy = 0.0; var pxz = 0.0; var pyz = 0.0;
+    for (var i = 0u; i < 19u; i++) {
+      let ci = vec3<f32>(c[i]);
+      let fneq = f[i] - feq[i];
+      pxx += ci.x * ci.x * fneq; pyy += ci.y * ci.y * fneq; pzz += ci.z * ci.z * fneq;
+      pxy += ci.x * ci.y * fneq; pxz += ci.x * ci.z * fneq; pyz += ci.y * ci.z * fneq;
+    }
+    let Q = sqrt(pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz));
+    let tau0 = P.tau0;
+    let tau = 0.5 * (tau0 + sqrt(tau0 * tau0 + 18.0 * sqrt(2.0) * P.cs * P.cs * Q / rho));
+    let omega = 1.0 / tau;
+    let srcScale = 1.0 - 0.5 * omega;
 
-  // ---- collide: BGK + Guo source ----
-  for (var i = 0u; i < 19u; i++) {
-    let ci = vec3<f32>(c[i]);
-    let cu = dot(ci, u);
-    let Si = srcScale * w[i] * dot(3.0 * (ci - u) + 9.0 * cu * ci, Fb);
-    f[i] = f[i] - omega * (f[i] - feq[i]) + Si;
+    // ---- collide: BGK + Guo source ----
+    for (var i = 0u; i < 19u; i++) {
+      let ci = vec3<f32>(c[i]);
+      let cu = dot(ci, u);
+      let Si = srcScale * w[i] * dot(3.0 * (ci - u) + 9.0 * cu * ci, Fb);
+      f[i] = f[i] - omega * (f[i] - feq[i]) + Si;
+    }
+    uOut = u;
+    rhoOut = rho;
   }
 
   // ---- store (esoteric pull) ----
@@ -147,7 +190,74 @@ fn stepMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  fieldNext[n] = vec4<f32>(u, rho);
+  fieldNext[n] = vec4<f32>(uOut, rhoOut);
+}
+
+// ---- reinit: changed cells to shifted rest equilibrium at the mean FLUID-neighbour density ----
+// Three ordered dispatches, so no changed cell reads a neighbour's field mid-rewrite and the
+// result does not depend on thread order: reinitRhoMain computes rho_bar per changed cell;
+// reinitApplyMain writes the cell's own slots F[n, 0..18] and both fields; reinitLinksMain then
+// writes F[j_i, i] and F[j_i, i+1] (each such slot belongs to exactly one n, so pass 3 has no
+// write conflicts, and it wins over pass 2 where a neighbour j_i is itself a changed cell).
+@group(0) @binding(5) var<storage, read> reinitIdx: array<u32>;
+@group(0) @binding(6) var<storage, read_write> reinitRho: array<f32>;
+@group(0) @binding(3) var<storage, read_write> reinitPrev: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn reinitRhoMain(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let k = gid.x;
+  if (k >= arrayLength(&reinitIdx)) { return; }
+  let n = reinitIdx[k];
+  var c = C;
+  let x = i32(n % P.nx);
+  let y = i32((n / P.nx) % P.ny);
+  let z = i32(n / (P.nx * P.ny));
+  var sum = 0.0;
+  var count = 0.0;
+  for (var i = 1u; i < 19u; i++) {
+    let m = neighbour(x, y, z, c[i]);
+    if (m == NONE || cellType(m) != FLUID) { continue; }
+    sum += fieldPrev[m].w;
+    count += 1.0;
+  }
+  reinitRho[k] = select(1.0, sum / count, count > 0.0);
+}
+
+@compute @workgroup_size(64)
+fn reinitApplyMain(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let k = gid.x;
+  if (k >= arrayLength(&reinitIdx)) { return; }
+  let n = reinitIdx[k];
+  var w = W;
+  let N = P.n;
+  let rho = reinitRho[k];
+  let drho = rho - 1.0;
+  for (var i = 0u; i < 19u; i++) {
+    F[i * N + n] = w[i] * drho;
+  }
+  let v = vec4<f32>(0.0, 0.0, 0.0, rho);
+  reinitPrev[n] = v;
+  fieldNext[n] = v;
+}
+
+@compute @workgroup_size(64)
+fn reinitLinksMain(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let k = gid.x;
+  if (k >= arrayLength(&reinitIdx)) { return; }
+  let n = reinitIdx[k];
+  var c = C;
+  var w = W;
+  let N = P.n;
+  let drho = reinitRho[k] - 1.0;
+  let x = i32(n % P.nx);
+  let y = i32((n / P.nx) % P.ny);
+  let z = i32(n / (P.nx * P.ny));
+  for (var i = 1u; i < 19u; i += 2u) {
+    let ji = neighbour(x, y, z, c[i]);
+    if (ji == NONE) { continue; }
+    F[i * N + ji] = w[i] * drho;
+    F[(i + 1u) * N + ji] = w[i + 1u] * drho;
+  }
 }
 
 // ---- gather: copy field values for a list of cell indices ----

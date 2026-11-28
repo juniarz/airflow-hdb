@@ -28,3 +28,45 @@ test('poiseuille: plates profile within 5%', async ({ page }) => {
   console.log('poiseuille', JSON.stringify(r));
   expect(r.maxRelError).toBeLessThan(0.05);
 });
+
+test('stability: 3 m/s SW, all open, 60 s simulated (30000 steps): no NaN/Inf', async ({ page }) => {
+  test.setTimeout(600_000);
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.stability({ speed: 3, fromDeg: 225, steps: 30000 }));
+  console.log('stability', JSON.stringify(r));
+  expect(r.nonFinite).toBe(0);
+  expect(r.maxSpeedMs).toBeLessThan(15);
+});
+
+test('wind reaches indoors: after 5 s of SW 2.5 m/s, mean speed in bed2 at k=11 > 0.05 m/s', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.indoorWind({ speed: 2.5, fromDeg: 225, seconds: 5, room: 'bed2', k: 11 }));
+  console.log('indoorWind', JSON.stringify(r));
+  expect(r.nonFinite).toBe(0);
+  expect(r.meanSpeedMs).toBeGreaterThan(0.05);
+});
+
+test('toggleStorm: toggle every opening 20 times over 2000 steps under 2.5 m/s', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.toggleStorm({ speed: 2.5, fromDeg: 225, toggles: 20, steps: 2000 }));
+  console.log('toggleStorm', JSON.stringify(r));
+  expect(r.nonFinite).toBe(0);
+  expect(r.massDrift).toBeLessThan(0.02);
+});
+
+test('wind direction change mid-run (225 -> 45 at step 2000), 2000 more steps: finite', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.windChange({ speed: 2.5, fromDeg: 225, toDeg: 45, stepsBefore: 2000, stepsAfter: 2000 }));
+  console.log('windChange', JSON.stringify(r));
+  expect(r.changedCells).toBeGreaterThan(0);
+  expect(r.nonFinite).toBe(0);
+});
+
+test('rest still passes with boundaries active (wind 0)', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.rest({ boundaries: true }));
+  console.log('rest+boundaries', JSON.stringify(r));
+  expect(r.nonFinite).toBe(0);
+  expect(r.maxSpeed).toBeLessThan(1e-6);
+  expect(r.massDrift).toBeLessThan(1e-5);
+});
