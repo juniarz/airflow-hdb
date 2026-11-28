@@ -47,7 +47,7 @@
     { "id": "W-BATH1",   "kind": "window", "wallId": "X-BATH-S",  "offset": 1.01,  "width": 0.83,  "sill": 1.6, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["bath1", "outside"] },
     { "id": "W-BATH2",   "kind": "window", "wallId": "X-BATH-S",  "offset": 2.5,   "width": 0.64,  "sill": 1.6, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["bath2", "outside"] },
     { "id": "G-YARD",    "kind": "grille", "wallId": "X-YARD-W",  "offset": 0.06,  "width": 2.23,  "sill": 0,   "head": 2.1, "openFraction": 1,   "initiallyOpen": true,  "rooms": ["yard", "outside"] },
-    { "id": "D-MAIN",    "kind": "door",   "wallId": "X-LD-ENT",  "offset": 1.0,   "width": 1.0,   "sill": 0,   "head": 2.1, "openFraction": 1,   "initiallyOpen": true,  "rooms": ["living_dining", "outside"] },
+    { "id": "D-MAIN",    "kind": "door",   "wallId": "X-LD-ENT",  "offset": 0.8,   "width": 1.2,  "sill": 0,   "head": 2.1, "openFraction": 1,   "initiallyOpen": true,  "rooms": ["living_dining", "outside"] },
     { "id": "D-MB",      "kind": "door",   "wallId": "I-MB-DOOR", "offset": 0.16,  "width": 0.87,  "sill": 0,   "head": 2.1, "openFraction": 1,   "initiallyOpen": true,  "rooms": ["main_bed", "corridor"] },
     { "id": "D-B2",      "kind": "door",   "wallId": "I-B2-S",    "offset": 1.893, "width": 0.9,   "sill": 0,   "head": 2.1, "openFraction": 1,   "initiallyOpen": true,  "rooms": ["bed2", "corridor"] },
     { "id": "D-B3",      "kind": "door",   "wallId": "I-B3-S",    "offset": 0.155, "width": 0.91,  "sill": 0,   "head": 2.1, "openFraction": 1,   "initiallyOpen": true,  "rooms": ["bed3", "corridor"] },
