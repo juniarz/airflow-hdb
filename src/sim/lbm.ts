@@ -27,6 +27,33 @@ export interface SolverParams {
    * equilibrium boundaries and near-inviscid air never damp, and it drives Mach-0.5+ jets.
    */
   windRampS?: number;
+  /** Absorbing sponge next to the side faces: depth in metres (default 1.5) and peak sigma (default 0.1). */
+  spongeDepthM?: number;
+  spongeSigma?: number;
+}
+
+/**
+ * Per-cell sponge strength: sigma = sigmaMax * s^2, where s in [0, 1] is the normalised depth
+ * into the sponge (0 at its inner edge, 1 at the outer side face). Covers cells closer than
+ * `depthM` to a side face (i or j), for k in 1..nz-2; the kernel applies it to FLUID cells only.
+ * Zero everywhere for periodic (wrap) grids, which have no side faces.
+ */
+export function spongeSigma(grid: Grid, depthM: number, sigmaMax: number, wrap = false): Float32Array<ArrayBuffer> {
+  const { nx, ny, nz } = grid;
+  const out = new Float32Array(nx * ny * nz);
+  const depth = depthM / grid.dx; // in cells
+  if (wrap || depth <= 0 || sigmaMax <= 0) return out;
+  const plane = nx * ny;
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const d = Math.min(i, j, nx - 1 - i, ny - 1 - j); // cells from the outermost layer
+      if (d >= depth) continue;
+      const s = (depth - d) / depth;
+      const sigma = sigmaMax * s * s;
+      for (let k = 1; k <= nz - 2; k++) out[i + nx * j + plane * k] = sigma;
+    }
+  }
+  return out;
 }
 
 type Vec3 = [number, number, number];
@@ -43,6 +70,7 @@ export class LbmSolver {
   private readonly n: number;
   private readonly F: GPUBuffer;
   private readonly types: GPUBuffer;
+  private readonly sponge: GPUBuffer;
   private readonly fields: [GPUBuffer, GPUBuffer];
   private readonly params: [GPUBuffer, GPUBuffer];
   private readonly stepPipeline: GPUComputePipeline;
@@ -73,6 +101,9 @@ export class LbmSolver {
     new Uint8Array(packed.buffer).set(grid.cellType);
     this.types = device.createBuffer({ label: 'lbm types', size: packed.byteLength, usage: S | D });
     device.queue.writeBuffer(this.types, 0, packed);
+    const sigma = spongeSigma(grid, params.spongeDepthM ?? 1.5, params.spongeSigma ?? 0.1, params.wrap);
+    this.sponge = device.createBuffer({ label: 'lbm sponge', size: sigma.byteLength, usage: S | D });
+    device.queue.writeBuffer(this.sponge, 0, sigma);
     this.fields = [0, 1].map((p) =>
       device.createBuffer({ label: `lbm field ${p}`, size: n * 16, usage: S | D | R }),
     ) as [GPUBuffer, GPUBuffer];
@@ -108,6 +139,7 @@ export class LbmSolver {
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       ],
     });
     this.stepPipeline = device.createComputePipeline({
@@ -126,6 +158,7 @@ export class LbmSolver {
           { binding: 2, resource: { buffer: this.types } },
           { binding: 3, resource: { buffer: this.fields[p] } },
           { binding: 4, resource: { buffer: this.fields[1 - p] } },
+          { binding: 7, resource: { buffer: this.sponge } },
         ],
       }),
     ) as [GPUBindGroup, GPUBindGroup];

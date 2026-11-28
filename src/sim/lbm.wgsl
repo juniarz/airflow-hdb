@@ -31,6 +31,7 @@ const NONE: u32 = 0xffffffffu;
 @group(0) @binding(2) var<storage, read> types: array<u32>; // 4 x u8 per u32
 @group(0) @binding(3) var<storage, read> fieldPrev: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> fieldNext: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read> sponge: array<f32>; // per-cell sigma, 0 outside the sponge
 
 fn cellType(n: u32) -> u32 {
   return (types[n >> 2u] >> ((n & 3u) * 8u)) & 0xffu;
@@ -172,6 +173,15 @@ fn stepMain(@builtin(global_invocation_id) gid: vec3<u32>) {
       let cu = dot(ci, u);
       let Si = srcScale * w[i] * dot(3.0 * (ci - u) + 9.0 * cu * ci, Fb);
       f[i] = f[i] - omega * (f[i] - feq[i]) + Si;
+    }
+
+    // ---- sponge: relax toward the far field feq(rho = 1, u = current wind) ----
+    let sigma = sponge[n];
+    if (sigma > 0.0) {
+      let feqFar = equilibrium(1.0, P.wind);
+      for (var i = 0u; i < 19u; i++) {
+        f[i] = f[i] - sigma * (f[i] - feqFar[i]);
+      }
     }
     uOut = u;
     rhoOut = rho;

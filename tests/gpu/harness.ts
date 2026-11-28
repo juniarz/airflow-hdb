@@ -2,7 +2,7 @@ import raw from '../../src/plan/floorplan.json';
 import { validateFloorplan, type Floorplan } from '../../src/plan/schema';
 import { CellType, idx, setOpening, voxelize, type Grid } from '../../src/plan/voxelize';
 import { assignWindBoundaries, windVectorPlan } from '../../src/sim/boundaries';
-import { LbmSolver } from '../../src/sim/lbm';
+import { LbmSolver, type SolverParams } from '../../src/sim/lbm';
 import { makeUnits, type Units } from '../../src/sim/units';
 
 declare global {
@@ -44,6 +44,9 @@ async function run(device: GPUDevice, solver: LbmSolver, steps: number, chunk = 
   await device.queue.onSubmittedWorkDone();
 }
 
+/** Solver overrides for diagnostic sweeps (set via gpuTests.configure); empty in the spec. */
+let overrides: Partial<SolverParams> = {};
+
 interface FlatSim {
   device: GPUDevice;
   plan: Floorplan;
@@ -58,7 +61,7 @@ async function flatSim(speed: number, fromDeg: number, allOpen = false): Promise
   const plan = validateFloorplan(raw);
   const grid = voxelize(plan, 0.1);
   const units = makeUnits(0.1);
-  const solver = await LbmSolver.create(device, grid, { units });
+  const solver = await LbmSolver.create(device, grid, { units, ...overrides });
   if (allOpen) {
     plan.openings.forEach((op, o) => {
       if (op.initiallyOpen) return;
@@ -179,6 +182,25 @@ window.gpuTests = {
       profile.push(field[4 * idx(grid, 0, 0, k)]);
     }
     return { t: solver.t, uMax, uCentre: field[4 * idx(grid, 0, 0, 16)], maxRelError, profile };
+  },
+
+  async configure(o: Partial<SolverParams> = {}) {
+    overrides = o;
+    return { overrides };
+  },
+
+  /** Diagnostic: mean rho over FLUID cells every `every` steps (pressure ringing). */
+  async densityTrace(opts: { speed: number; fromDeg: number; steps: number; every: number }) {
+    const { device, grid, solver } = await flatSim(opts.speed, opts.fromDeg);
+    const trace: number[] = [];
+    for (let t = 0; t < opts.steps; t += opts.every) {
+      await run(device, solver, opts.every);
+      const f = await solver.readField();
+      let m = 0, n = 0;
+      for (let c = 0; c < grid.cellType.length; c++) if (grid.cellType[c] === CellType.FLUID) { m += f[4 * c + 3]; n++; }
+      trace.push(m / n);
+    }
+    return { trace };
   },
 
   async stability(opts: { speed: number; fromDeg: number; steps: number }) {
