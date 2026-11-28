@@ -1,0 +1,206 @@
+import {
+  BoxGeometry, Color, HemisphereLight, DirectionalLight, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial,
+  MeshLambertMaterial, PerspectiveCamera, Plane, PlaneGeometry, Raycaster, Scene, Vector2, Vector3, WebGPURenderer,
+} from 'three/webgpu';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import type { Floorplan } from '../plan/schema';
+import { CellType, cellCenter, idx, type Grid } from '../plan/voxelize';
+import { windVectorPlan } from '../sim/boundaries';
+
+export type View = 'top' | 'isoNE' | 'isoSW' | 'front';
+
+export interface SceneHandles {
+  renderer: WebGPURenderer;
+  device: GPUDevice;
+  scene: Scene;
+  camera: PerspectiveCamera;
+  controls: OrbitControls;
+  setView(v: View): void;
+  setOpeningVisual(o: number, open: boolean): void;
+  /** Index into plan.openings of the opening under the pointer, or null. */
+  pickOpening(ev: PointerEvent): number | null;
+  /** Plan metres [x, y] where the pointer ray meets the floor (height 0), or null. */
+  pickFloor(ev: PointerEvent): [number, number] | null;
+  /** Renders one frame (call from the animation loop). */
+  render(): void;
+}
+
+const WALL = new Color(0xc9ccd4);
+const WALL_STRUCTURAL = new Color(0x4a4f5c);
+const OPEN = new Color(0x22c55e);
+const CLOSED = new Color(0xef4444);
+
+/** Plan (x, y, height) to three.js world: plan x -> x, plan y -> -z, height -> y. */
+export const planToWorld = (x: number, y: number, z: number): Vector3 => new Vector3(x, z, -y);
+
+function planBounds(plan: Floorplan) {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const w of plan.walls) for (const p of [w.a, w.b]) {
+    x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]);
+    y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]);
+  }
+  return { x0, x1, y0, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, size: Math.hypot(x1 - x0, y1 - y0) };
+}
+
+/**
+ * Three.js view of the flat. Pass the solver's `device` so the renderer and the LBM share one
+ * GPUDevice (three 0.187's WebGPUBackend takes a `device` parameter and then skips its own
+ * adapter/device request); without one, the renderer creates its own and `device` is read back
+ * from `renderer.backend.device` after init.
+ */
+export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g: Grid, device?: GPUDevice): Promise<SceneHandles> {
+  const renderer = new WebGPURenderer({ canvas, antialias: true, ...(device ? { device } : {}) } as ConstructorParameters<typeof WebGPURenderer>[0]);
+  await renderer.init();
+  const dev = (renderer.backend as unknown as { device: GPUDevice | null }).device;
+  if (!dev) throw new Error('WebGPURenderer initialised without a WebGPU device (WebGL fallback is not supported).');
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+  renderer.setClearColor(0xeef1f5);
+
+  const scene = new Scene();
+  scene.add(new HemisphereLight(0xffffff, 0x8890a0, 2.2));
+  const sun = new DirectionalLight(0xffffff, 1.4);
+  sun.position.set(-8, 20, 6);
+  scene.add(sun);
+
+  const b = planBounds(plan);
+  const target = planToWorld(b.cx, b.cy, 0);
+
+  // Ground under the whole domain, just below the floor so the slice and walls sit on it.
+  const ground = new Mesh(
+    new PlaneGeometry(g.nx * g.dx, g.ny * g.dx),
+    new MeshBasicMaterial({ color: 0xd9dde4 }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set((g.nx * g.dx) / 2 - g.margin, -0.01, -((g.ny * g.dx) / 2 - g.margin));
+  scene.add(ground);
+
+  // Wall cells: SOLID, 1 <= k <= nz-2, not part of an opening (openings get their own mesh, so a
+  // toggle only recolours). The flat's interior rows have no other SOLID cells, so this excludes the
+  // floor/ceiling slabs and leaves the margin (INLET/OUTLET/FLUID there) empty.
+  const wallCells: number[] = [];
+  const openingCellsList: number[] = [];
+  const openingOf: number[] = []; // instance -> opening index
+  for (let k = 1; k <= g.nz - 2; k++)
+    for (let j = 0; j < g.ny; j++)
+      for (let i = 0; i < g.nx; i++) {
+        const c = idx(g, i, j, k);
+        if (g.openingId[c] > 0) { openingCellsList.push(c); openingOf.push(g.openingId[c] - 1); }
+        else if (g.cellType[c] === CellType.SOLID) wallCells.push(c);
+      }
+  const cube = new BoxGeometry(g.dx, g.dx, g.dx);
+  const m = new Matrix4();
+  const placeCell = (mesh: InstancedMesh, n: number, c: number) => {
+    const i = c % g.nx, j = Math.floor(c / g.nx) % g.ny, k = Math.floor(c / (g.nx * g.ny));
+    const [x, y, z] = cellCenter(g, i, j, k);
+    const p = planToWorld(x, y, z);
+    m.makeTranslation(p.x, p.y, p.z);
+    mesh.setMatrixAt(n, m);
+  };
+
+  const walls = new InstancedMesh(
+    cube,
+    new MeshLambertMaterial({ transparent: true, opacity: 0.35, depthWrite: false }),
+    Math.max(1, wallCells.length),
+  );
+  walls.name = 'walls';
+  walls.count = wallCells.length;
+  wallCells.forEach((c, n) => {
+    placeCell(walls, n, c);
+    walls.setColorAt(n, g.structural[c] ? WALL_STRUCTURAL : WALL);
+  });
+  walls.renderOrder = 2;
+  scene.add(walls);
+
+  const openings = new InstancedMesh(
+    cube,
+    new MeshLambertMaterial({ transparent: true, opacity: 0.55, depthWrite: false }),
+    Math.max(1, openingCellsList.length),
+  );
+  openings.name = 'openings';
+  openings.count = openingCellsList.length;
+  const instancesOf: number[][] = plan.openings.map(() => []);
+  openingCellsList.forEach((c, n) => {
+    placeCell(openings, n, c);
+    instancesOf[openingOf[n]].push(n);
+    openings.setColorAt(n, plan.openings[openingOf[n]].initiallyOpen ? OPEN : CLOSED);
+  });
+  openings.renderOrder = 3;
+  scene.add(openings);
+  for (const mesh of [walls, openings]) {
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }
+
+  const camera = new PerspectiveCamera(45, 1, 0.1, 500);
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.target.copy(target);
+
+  const resize = () => {
+    const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  };
+  resize();
+  window.addEventListener('resize', resize);
+
+  /** Horizontal unit vector (world x, z) pointing toward compass bearing `deg`. */
+  const toward = (deg: number) => {
+    const [px, py] = windVectorPlan(deg + 180, plan.northAngleDeg);
+    return new Vector3(px, 0, -py);
+  };
+  const dist = b.size * 1.25;
+  const setView = (v: View) => {
+    const t = controls.target;
+    if (v === 'top') {
+      // tiny offset toward plan -y (three +z) so "up" on screen is plan -y, the page top
+      camera.position.set(t.x, t.y + dist * 1.1, t.z + 0.001);
+    } else if (v === 'front') {
+      const d = toward(180).multiplyScalar(dist);
+      camera.position.set(t.x + d.x, t.y + dist * 0.35, t.z + d.z);
+    } else {
+      const d = toward(v === 'isoNE' ? 45 : 225).multiplyScalar(dist * 0.75);
+      camera.position.set(t.x + d.x, t.y + dist * 0.75, t.z + d.z);
+    }
+    camera.lookAt(t);
+    controls.update();
+  };
+  setView('isoSW');
+
+  const setOpeningVisual = (o: number, open: boolean) => {
+    const list = instancesOf[o];
+    if (!list) throw new RangeError(`setOpeningVisual: no opening ${o}`);
+    for (const n of list) openings.setColorAt(n, open ? OPEN : CLOSED);
+    if (openings.instanceColor) openings.instanceColor.needsUpdate = true;
+  };
+
+  const raycaster = new Raycaster();
+  const ndc = new Vector2();
+  const aim = (ev: PointerEvent) => {
+    const r = canvas.getBoundingClientRect();
+    ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+  };
+  const floor = new Plane(new Vector3(0, 1, 0), 0);
+  const hit = new Vector3();
+
+  return {
+    renderer, device: dev, scene, camera, controls, setView, setOpeningVisual,
+    pickOpening(ev) {
+      aim(ev);
+      const h = raycaster.intersectObject(openings, false)[0];
+      return h && h.instanceId !== undefined ? openingOf[h.instanceId] : null;
+    },
+    pickFloor(ev) {
+      aim(ev);
+      if (!raycaster.ray.intersectPlane(floor, hit)) return null;
+      return [hit.x, -hit.z];
+    },
+    render() {
+      controls.update();
+      renderer.render(scene, camera);
+    },
+  };
+}

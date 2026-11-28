@@ -1,0 +1,49 @@
+/** WebGPU capability checks and the resolution choice. Pure, so it unit-tests in Node. */
+
+export type GpuCheck = { ok: true } | { ok: false; reason: string };
+
+/** Bytes of the largest solver buffer: 19 populations x f32 per cell. */
+export const populationBytes = (cells: number): number => 19 * 4 * cells;
+
+const mb = (bytes: number) => `${Math.round(bytes / 2 ** 20)} MB`;
+
+/** Can `adapter` hold the solver's population buffer for a grid of `cells` cells? */
+export function checkGpuSupport(adapter: GPUAdapter | null, cells: number): GpuCheck {
+  if (!adapter) {
+    return {
+      ok: false,
+      reason:
+        'WebGPU is not available in this browser. Use a recent Chrome, Edge or Safari with WebGPU enabled, on a computer with a supported GPU.',
+    };
+  }
+  const need = populationBytes(cells);
+  const { maxStorageBufferBindingSize, maxBufferSize } = adapter.limits;
+  if (maxStorageBufferBindingSize < need) {
+    return {
+      ok: false,
+      reason: `This GPU's largest storage buffer binding (${mb(maxStorageBufferBindingSize)}) is smaller than the ${mb(need)} the simulation needs.`,
+    };
+  }
+  if (maxBufferSize < need) {
+    return {
+      ok: false,
+      reason: `This GPU's maximum buffer size (${mb(maxBufferSize)}) is smaller than the ${mb(need)} the simulation needs.`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Grid spacing: `override` (0.1 or 0.125) wins; otherwise 10 cm if the benchmark reached real time
+ * (simulated seconds per wall second >= 1), else 12.5 cm.
+ */
+export function chooseDx(measuredRealTime: number, override?: number): 0.1 | 0.125 {
+  if (override === 0.1 || override === 0.125) return override;
+  return measuredRealTime < 1 ? 0.125 : 0.1;
+}
+
+/** `?dx=0.1` or `?dx=0.125` from a URL query string; anything else is ignored. */
+export function parseDxOverride(search: string): 0.1 | 0.125 | undefined {
+  const v = Number(new URLSearchParams(search).get('dx'));
+  return v === 0.1 || v === 0.125 ? v : undefined;
+}

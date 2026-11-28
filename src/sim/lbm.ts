@@ -428,6 +428,11 @@ export class LbmSolver {
     this.rampStart = 0;
   }
 
+  /** Frees the solver's GPU buffers; the solver must not be used afterwards. */
+  destroy(): void {
+    for (const b of [this.F, this.types, this.sponge, this.fans, ...this.fields, ...this.params]) b.destroy();
+  }
+
   private async readRange(src: GPUBuffer, offset: number, size: number): Promise<Float32Array> {
     const d = this.device;
     const staging = d.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
