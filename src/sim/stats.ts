@@ -96,9 +96,91 @@ export function openingFlows(samples: FluxSample[], gathered: Float32Array, u: U
   return out;
 }
 
+/** Cell-grid row of the slice at height z (m): clamp(round(z/dx + 0.5), 1, nz-2). */
+export function heightToK(g: Grid, z: number): number {
+  return Math.min(g.nz - 2, Math.max(1, Math.round(z / g.dx + 0.5)));
+}
+
+/**
+ * Open boundary between two rooms with no Opening (e.g. kitchen / living). `a[n]`, `b[n]` are the two
+ * cells of face n (a in room index `roomA`, b in `roomB`); the face normal is the unit step a -> b, so
+ * `dir[n]` = 0:+x 1:-x 2:+y 3:-y. Flow is positive roomA -> roomB. Gather order: all a cells, then all b.
+ */
+export interface InterfaceSample {
+  roomA: number; // index into plan.rooms
+  roomB: number;
+  a: Uint32Array;
+  b: Uint32Array;
+  nxy: Int8Array; // per face: normal x, then y at [2n], [2n+1]
+}
+
+/** Faces between axis-adjacent FLUID cells of different rooms, neither an opening cell, grouped per room pair. */
+export function buildInterfaceSamples(plan: Floorplan, g: Grid): InterfaceSample[] {
+  const groups = new Map<number, { a: number[]; b: number[]; n: number[]; ra: number; rb: number }>();
+  const plane = g.nx * g.ny;
+  const R = plan.rooms.length + 1;
+  const consider = (c1: number, c2: number, sx: number, sy: number) => {
+    const r1 = g.roomId[c1], r2 = g.roomId[c2];
+    if (r1 === 0 || r2 === 0 || r1 === r2) return;
+    if (g.cellType[c1] !== CellType.FLUID || g.cellType[c2] !== CellType.FLUID) return;
+    if (g.openingId[c1] || g.openingId[c2]) return;
+    const lo = Math.min(r1, r2), key = lo * R + Math.max(r1, r2);
+    let grp = groups.get(key);
+    if (!grp) { grp = { a: [], b: [], n: [], ra: lo - 1, rb: Math.max(r1, r2) - 1 }; groups.set(key, grp); }
+    // orient so cell `a` is in the lower-index room
+    const flip = r1 !== lo;
+    grp.a.push(flip ? c2 : c1); grp.b.push(flip ? c1 : c2);
+    grp.n.push(flip ? -sx : sx, flip ? -sy : sy);
+  };
+  for (let k = 1; k <= g.nz - 2; k++) {
+    for (let j = 0; j < g.ny; j++) {
+      for (let i = 0; i < g.nx; i++) {
+        const c = i + g.nx * j + plane * k;
+        if (i + 1 < g.nx) consider(c, c + 1, 1, 0);
+        if (j + 1 < g.ny) consider(c, c + g.nx, 0, 1);
+      }
+    }
+  }
+  return [...groups.values()].map((v) => ({
+    roomA: v.ra, roomB: v.rb, a: Uint32Array.from(v.a), b: Uint32Array.from(v.b), nxy: Int8Array.from(v.n),
+  }));
+}
+
+/** Cell indices to gather for interface samples: per sample all `a` cells then all `b` cells. */
+export function interfaceIndices(samples: InterfaceSample[]): Uint32Array {
+  let n = 0;
+  for (const s of samples) n += s.a.length + s.b.length;
+  const out = new Uint32Array(n);
+  let p = 0;
+  for (const s of samples) { out.set(s.a, p); p += s.a.length; out.set(s.b, p); p += s.b.length; }
+  return out;
+}
+
+/** m³/s per interface sample, + = roomA -> roomB, from the average (u, rho) of each face's two cells. */
+export function interfaceFlows(samples: InterfaceSample[], gathered: Float32Array, u: Units): Float64Array {
+  const out = new Float64Array(samples.length);
+  const area = u.dx * u.dx * u.uScale;
+  let p = 0;
+  samples.forEach((s, m) => {
+    const n = s.a.length;
+    let sum = 0;
+    for (let f = 0; f < n; f++) {
+      const qa = 4 * (p + f), qb = 4 * (p + n + f);
+      const ux = (gathered[qa] + gathered[qb]) / 2, uy = (gathered[qa + 1] + gathered[qb + 1]) / 2;
+      const rho = (gathered[qa + 3] + gathered[qb + 3]) / 2;
+      const v = rho * (ux * s.nxy[2 * f] + uy * s.nxy[2 * f + 1]);
+      if (Number.isFinite(v)) sum += v;
+    }
+    p += 2 * n;
+    out[m] = sum * area;
+  });
+  return out;
+}
+
 /** Per-room mean speed (m/s, FLUID cells of slice k) and ACH from the inflow through the room's openings. */
 export function roomStats(
   plan: Floorplan, g: Grid, flows: Float64Array, slice: Float32Array, k: number, u: Units,
+  interfaces: InterfaceSample[] = [], interfaceFlow: Float64Array = new Float64Array(0),
 ): RoomStat[] {
   const inflow = new Float64Array(plan.rooms.length);
   const roomIndex = new Map(plan.rooms.map((r, i) => [r.id, i]));
@@ -108,6 +190,12 @@ export function roomStats(
     const b = roomIndex.get(op.rooms[1]);
     if (b !== undefined) inflow[b] += Math.max(0, f);
     if (a !== undefined) inflow[a] += Math.max(0, -f);
+  });
+
+  interfaces.forEach((s, m) => {
+    const f = interfaceFlow[m] ?? 0;
+    inflow[s.roomB] += Math.max(0, f);
+    inflow[s.roomA] += Math.max(0, -f);
   });
 
   const plane = g.nx * g.ny;

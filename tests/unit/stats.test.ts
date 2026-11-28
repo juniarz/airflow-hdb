@@ -3,7 +3,7 @@ import type { Floorplan } from '../../src/plan/schema';
 import { CellType, voxelize } from '../../src/plan/voxelize';
 import { setOpening } from '../../src/plan/voxelize';
 import { makeUnits } from '../../src/sim/units';
-import { buildFluxSamples, openingFlows, roomStats, sampleIndices } from '../../src/sim/stats';
+import { buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, interfaceIndices, openingFlows, roomStats, sampleIndices } from '../../src/sim/stats';
 
 // Two 2 x 2 m rooms A | B split by a vertical wall at x = 2 (drawn bottom-to-top, so its perpendicular
 // (-uy, ux) points toward -x, i.e. AWAY from rooms[1] = B: the normal must be flipped).
@@ -91,14 +91,7 @@ describe('stats', () => {
     const slice = new Float32Array(g.nx * g.ny * 4);
     const k = 5;
     const plane = g.nx * g.ny;
-    let n = 0, solid = 0;
-    for (let c = 0; c < plane; c++) {
-      const cell = c + k * plane;
-      if (g.roomId[cell] !== 2) continue; // room B
-      if (g.cellType[cell] === CellType.FLUID && n < 10) { slice[4 * c] = 0.02; n++; }
-      else if (g.cellType[cell] === CellType.SOLID) { slice[4 * c] = 1; solid++; }
-    }
-    // make it simple: every B fluid cell has speed 0.02 lattice
+    // every B fluid cell has speed 0.02 lattice
     for (let c = 0; c < plane; c++) {
       const cell = c + k * plane;
       if (g.roomId[cell] === 2 && g.cellType[cell] === CellType.FLUID) slice[4 * c] = 0.02;
@@ -118,5 +111,30 @@ describe('stats', () => {
     const r = roomStats(empty, g, new Float64Array([0]), new Float32Array(g.nx * g.ny * 4), 5, u);
     expect(Number.isFinite(r[2].ach)).toBe(true);
     expect(Number.isFinite(r[2].meanSpeed)).toBe(true);
+  });
+
+  test('open room-to-room boundary without an Opening carries inflow into the receiving room', () => {
+    const open: Floorplan = { ...plan, walls: [], openings: [] };
+    const g = voxelize(open, dx);
+    const faces = buildInterfaceSamples(open, g);
+    expect(faces.length).toBe(1);
+    const area = faces[0].a.length * dx * dx;
+    expect(area).toBeCloseTo(2 * 2.6, 6); // 20 columns x 26 layers
+    const n = interfaceIndices(faces).length;
+    const gathered = new Float32Array(4 * n);
+    for (let c = 0; c < n; c++) { gathered[4 * c] = 1 / u.uScale; gathered[4 * c + 3] = 1; } // 1 m/s toward +x
+    const flows = interfaceFlows(faces, gathered, u);
+    expect(flows[0]).toBeCloseTo(area, 6);
+    const stats = roomStats(open, g, new Float64Array(0), new Float32Array(g.nx * g.ny * 4), 5, u, faces, flows);
+    expect(stats[1].ach).toBeCloseTo((area * 3600) / (4 * 2.6), 2);
+    expect(stats[0].ach).toBe(0);
+  });
+
+  test('heightToK clamps and maps 1.1 m to row 12 (centre 1.15 m)', () => {
+    const g = voxelize(plan, dx);
+    expect(heightToK(g, 1.1)).toBe(12);
+    expect(heightToK(g, 0.5)).toBe(6);
+    expect(heightToK(g, -3)).toBe(1);
+    expect(heightToK(g, 99)).toBe(g.nz - 2);
   });
 });

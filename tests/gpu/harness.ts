@@ -3,7 +3,7 @@ import { validateFloorplan, type Floorplan } from '../../src/plan/schema';
 import { CellType, idx, setOpening, voxelize, type Grid } from '../../src/plan/voxelize';
 import { assignWindBoundaries, windVectorPlan } from '../../src/sim/boundaries';
 import { LbmSolver, type SolverParams } from '../../src/sim/lbm';
-import { buildFluxSamples, openingFlows, roomStats, sampleIndices } from '../../src/sim/stats';
+import { buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, interfaceIndices, openingFlows, roomStats, sampleIndices } from '../../src/sim/stats';
 import { makeUnits, type Units } from '../../src/sim/units';
 
 declare global {
@@ -319,8 +319,11 @@ window.gpuTests = {
       net += into;
       inflow += Math.max(0, into);
     });
-    const k = opts.k ?? 11;
-    const rooms = roomStats(plan, grid, mean, await solver.readSlice(k), k, units).map((r) => ({
+    const k = opts.k ?? heightToK(grid, 1.1);
+    // interface faces are internal: one end-of-window snapshot, kept out of the flux-balance ratio
+    const faces = buildInterfaceSamples(plan, grid);
+    const faceFlows = interfaceFlows(faces, await solver.readCells(interfaceIndices(faces)), units);
+    const rooms = roomStats(plan, grid, mean, await solver.readSlice(k), k, units, faces, faceFlows).map((r) => ({
       id: r.roomId, meanSpeed: +r.meanSpeed.toFixed(3), ach: +r.ach.toFixed(1), rating: r.rating,
     }));
     return { t: solver.t, samples: n, net, inflow, ratio: inflow > 0 ? Math.abs(net) / inflow : Infinity, perOpening, rooms, inflowSeries };
