@@ -87,3 +87,37 @@ test('flux balance: SW 2.5 m/s, all open, 20 s spin-up: |net into flat| / total 
   expect(r.inflow).toBeGreaterThan(0);
   expect(r.ratio).toBeLessThan(0.05);
 });
+
+test('fanJet: standing fan in still air, 10 s; speed 0.5 m ahead: L1 in [0.8,2.0], L3 in [2.5,4.5] m/s', async ({ page }) => {
+  test.setTimeout(300_000);
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.fanJet({ seconds: 10, ahead: 0.5 }));
+  console.log('fanJet', JSON.stringify(r));
+  expect(r.clearAheadM).toBeGreaterThanOrEqual(1.5);
+  expect(r.nonFinite).toBe(0);
+  expect(r.level1Ms).toBeGreaterThanOrEqual(0.8);
+  expect(r.level1Ms).toBeLessThanOrEqual(2.0);
+  expect(r.level3Ms).toBeGreaterThanOrEqual(2.5);
+  expect(r.level3Ms).toBeLessThanOrEqual(4.5);
+});
+
+test('fanInWall: fan disc overlapping a wall, 2000 steps: finite, SOLID cells unchanged in field', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.fanInWall({ steps: 2000 }));
+  console.log('fanInWall', JSON.stringify(r));
+  expect(r.discSolid).toBeGreaterThan(0);
+  expect(r.discFluid).toBeGreaterThan(0);
+  expect(r.nonFinite).toBe(0);
+  expect(r.solidChanged).toBe(0);
+  expect(r.maxSpeedMs).toBeGreaterThan(0.1); // the fan did push the air on the fluid side
+});
+
+test('stability({wind: 5, fans: 3}): 5 m/s SW + 3 level-3 standing fans, 20 s: finite', async ({ page }) => {
+  test.setTimeout(600_000);
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.stability({ speed: 5, fromDeg: 225, steps: 10000, fans: 3, margin: 6 }));
+  console.log('stability(wind 5, fans 3)', JSON.stringify(r));
+  expect(r.fans).toBe(3);
+  expect(r.margin).toBe(6);
+  expect(r.nonFinite).toBe(0);
+});

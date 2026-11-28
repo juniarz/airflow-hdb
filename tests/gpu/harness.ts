@@ -1,6 +1,8 @@
 import raw from '../../src/plan/floorplan.json';
 import { validateFloorplan, type Floorplan } from '../../src/plan/schema';
-import { CellType, idx, setOpening, voxelize, type Grid } from '../../src/plan/voxelize';
+import { CellType, cellCenter, idx, setOpening, voxelize, type Grid } from '../../src/plan/voxelize';
+import { wallLength } from '../../src/plan/geometry';
+import { fanToGpu, makeFan, type Fan, type FanGpu } from '../../src/sim/fans';
 import { assignWindBoundaries, windVectorPlan } from '../../src/sim/boundaries';
 import { LbmSolver, type SolverParams } from '../../src/sim/lbm';
 import { buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, interfaceIndices, openingFlows, roomStats, sampleIndices } from '../../src/sim/stats';
@@ -57,10 +59,10 @@ interface FlatSim {
 }
 
 /** Real flat at 10 cm with Smagorinsky on; wind boundaries assigned for `fromDeg` and wind set to `speed` m/s. */
-async function flatSim(speed: number, fromDeg: number, allOpen = false): Promise<FlatSim> {
+async function flatSim(speed: number, fromDeg: number, allOpen = false, margin = 3): Promise<FlatSim> {
   const device = await getDevice();
   const plan = validateFloorplan(raw);
-  const grid = voxelize(plan, 0.1);
+  const grid = voxelize(plan, 0.1, margin);
   const units = makeUnits(0.1);
   const solver = await LbmSolver.create(device, grid, { units, ...overrides });
   if (allOpen) {
@@ -101,6 +103,68 @@ function scan(grid: Grid, field: Float32Array) {
     }
   }
   return { nonFinite, maxU: nonFinite ? Infinity : maxU, mass };
+}
+
+/** Area centroid of a polygon (shoelace). */
+function centroid(poly: [number, number][]): [number, number] {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i], [x2, y2] = poly[(i + 1) % poly.length];
+    const c = x1 * y2 - x2 * y1;
+    a += c; cx += (x1 + x2) * c; cy += (y1 + y2) * c;
+  }
+  return [cx / (3 * a), cy / (3 * a)];
+}
+
+/** Cells (i, j, k) of a disc, using the kernel's test (axis distance <= radius, plane offset in [-0.5, 0.5)). */
+function discCells(grid: Grid, f: FanGpu): number[] {
+  const out: number[] = [];
+  const R = Math.ceil(f.radius) + 1;
+  const [cx, cy, cz] = f.center, [nx, ny, nz] = f.normal;
+  for (let k = Math.floor(cz) - R; k <= Math.ceil(cz) + R; k++)
+    for (let j = Math.floor(cy) - R; j <= Math.ceil(cy) + R; j++)
+      for (let i = Math.floor(cx) - R; i <= Math.ceil(cx) + R; i++) {
+        if (i < 0 || j < 0 || k < 0 || i >= grid.nx || j >= grid.ny || k >= grid.nz) continue;
+        const d = [i - cx, j - cy, k - cz];
+        const along = d[0] * nx + d[1] * ny + d[2] * nz;
+        if (along < -0.5 || along >= 0.5) continue;
+        const r2 = (d[0] - along * nx) ** 2 + (d[1] - along * ny) ** 2 + (d[2] - along * nz) ** 2;
+        if (r2 <= f.radius * f.radius) out.push(idx(grid, i, j, k));
+      }
+  return out;
+}
+
+/**
+ * Standing fan in room `roomId`: the cell centre nearest the room's centroid (searching outward up to
+ * 1.5 m) whose disc is all FLUID and which has >= `minClear` m of FLUID cells ahead along +x or -x at
+ * both hub rows. Returns the fan (snapped to that cell centre, hub 1.0 m) and its clear distance.
+ */
+function placeStanding(grid: Grid, plan: Floorplan, roomId: string, minClear: number): { fan: Fan; clearM: number; i: number; j: number } {
+  const room = plan.rooms.find((r) => r.id === roomId);
+  if (!room) throw new Error(`no room ${roomId}`);
+  const [x0, y0] = centroid(room.polygon);
+  const i0 = Math.round((x0 + grid.margin) / grid.dx - 0.5), j0 = Math.round((y0 + grid.margin) / grid.dx - 0.5);
+  const kHub = [Math.floor(1.0 / grid.dx + 0.5), Math.ceil(1.0 / grid.dx + 0.5)]; // rows either side of 1.0 m
+  const fluid = (i: number, j: number, k: number) =>
+    i >= 0 && j >= 0 && i < grid.nx && j < grid.ny && grid.cellType[idx(grid, i, j, k)] === CellType.FLUID;
+  const reach = Math.round(1.5 / grid.dx);
+  for (let r = 0; r <= reach; r++) {
+    for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+      if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue; // ring r only
+      const i = i0 + di, j = j0 + dj;
+      for (const sx of [1, -1]) {
+        let n = 0;
+        while (kHub.every((k) => fluid(i + sx * (n + 1), j, k))) n++;
+        const clearM = n * grid.dx;
+        if (clearM < minClear) continue;
+        const [x, y] = cellCenter(grid, i, j, 0);
+        const fan: Fan = { ...makeFan('standing', [x, y], plan), dir: [sx, 0, 0], level: 3 };
+        if (!discCells(grid, fanToGpu(fan, grid)).every((c) => grid.cellType[c] === CellType.FLUID)) continue;
+        return { fan, clearM, i, j };
+      }
+    }
+  }
+  throw new Error(`placeStanding: no spot in ${roomId} with ${minClear} m clear`);
 }
 
 function emptyGrid(nx: number, ny: number, nz: number): Grid {
@@ -226,8 +290,12 @@ window.gpuTests = {
     return { cells: fluid.length, maxRhoError, rhoMin };
   },
 
-  async stability(opts: { speed: number; fromDeg: number; steps: number }) {
-    const { device, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg, true);
+  async stability(opts: { speed: number; fromDeg: number; steps: number; fans?: number; margin?: number }) {
+    const margin = opts.margin ?? 3;
+    const { device, plan, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg, true, margin);
+    const fanRooms = ['living_dining', 'main_bed', 'bed2'].slice(0, opts.fans ?? 0);
+    const fans = fanRooms.map((room) => placeStanding(grid, plan, room, 0).fan); // level 3, +x or -x
+    solver.setFans(fans.map((f) => fanToGpu(f, grid)));
     await device.queue.onSubmittedWorkDone();
     const t0 = performance.now();
     await run(device, solver, opts.steps);
@@ -235,9 +303,105 @@ window.gpuTests = {
     const r = scan(grid, await solver.readField());
     const simulatedS = opts.steps * units.dt;
     return {
-      t: solver.t, nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale,
+      t: solver.t, fans: fans.length, margin, nx: grid.nx, ny: grid.ny, nz: grid.nz,
+      nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale,
       elapsedMs, simulatedS, realTimeFactor: simulatedS / (elapsedMs / 1000),
       mlups: (grid.cellType.length * opts.steps) / (elapsedMs * 1000),
+    };
+  },
+
+  /**
+   * Standing fan in still air (no wind, all openings closed) in living_dining, hub 1.0 m, pointing
+   * +x or -x with >= 1.5 m clear. After `seconds` at each of levels 1..3, the speed on the axis
+   * `ahead` m in front (mean of the two cell rows either side of the 1.0 m hub); also the mean of
+   * that over the last second, sampled every 50 steps.
+   */
+  async fanJet(opts: { seconds: number; ahead: number }) {
+    const device = await getDevice();
+    const plan = validateFloorplan(raw);
+    const grid = voxelize(plan, 0.1);
+    const units = makeUnits(0.1);
+    const solver = await LbmSolver.create(device, grid, { units });
+    plan.openings.forEach((op, o) => {
+      if (!op.initiallyOpen) return;
+      const { indices, types } = setOpening(grid, plan, o, false);
+      solver.setCellTypes(indices, types);
+    });
+    const { fan, clearM, i, j } = placeStanding(grid, plan, 'living_dining', 1.5);
+    const sx = fan.dir[0];
+    const ia = i + sx * Math.round(opts.ahead / grid.dx);
+    const probe = Uint32Array.from([10, 11].map((k) => idx(grid, ia, j, k)));
+    const speedAt = async () => {
+      const f = await solver.readCells(probe);
+      return ((Math.hypot(f[0], f[1], f[2]) + Math.hypot(f[4], f[5], f[6])) / 2) * units.uScale;
+    };
+    const steps = Math.round(opts.seconds * units.stepsPerSecond);
+    const levels: Record<string, { snapshotMs: number; lastSecondMeanMs: number; axialMs: number }> = {};
+    let nonFinite = 0, maxSpeedMs = 0;
+    for (const level of [1, 2, 3] as const) {
+      solver.reset();
+      const gpu = fanToGpu({ ...fan, level }, grid);
+      solver.setFans([gpu]);
+      const tail = Math.round(units.stepsPerSecond), every = 50;
+      await run(device, solver, steps - tail);
+      let sum = 0, n = 0;
+      for (let s = 0; s < tail; s += every) {
+        await run(device, solver, every);
+        sum += await speedAt(); n++;
+      }
+      const f = await solver.readCells(probe);
+      const r = scan(grid, await solver.readField());
+      nonFinite += r.nonFinite;
+      maxSpeedMs = Math.max(maxSpeedMs, r.maxU * units.uScale);
+      levels[level] = {
+        snapshotMs: await speedAt(), lastSecondMeanMs: sum / n,
+        axialMs: ((f[0] + f[4]) / 2) * sx * units.uScale,
+      };
+    }
+    return {
+      t: solver.t, fanPos: fan.pos, dir: fan.dir, clearAheadM: clearM, levels, nonFinite, maxSpeedMs,
+      level1Ms: levels[1].snapshotMs, level2Ms: levels[2].snapshotMs, level3Ms: levels[3].snapshotMs,
+    };
+  },
+
+  /**
+   * A level-3 standing fan centred on a wall (hub 1.0 m), its normal along the wall so the disc
+   * straddles the wall's thickness, `steps` steps in still air. SOLID cells must keep (0,0,0,1).
+   */
+  async fanInWall(opts: { steps: number }) {
+    const device = await getDevice();
+    const plan = validateFloorplan(raw);
+    const grid = voxelize(plan, 0.1);
+    const units = makeUnits(0.1);
+    const solver = await LbmSolver.create(device, grid, { units });
+    let chosen: { wall: string; gpu: FanGpu; solid: number; fluid: number } | undefined;
+    for (const w of plan.walls) {
+      const len = wallLength(w);
+      if (len < 1) continue;
+      const ux = (w.b[0] - w.a[0]) / len, uy = (w.b[1] - w.a[1]) / len;
+      const mid: [number, number] = [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2];
+      const fan: Fan = { ...makeFan('standing', mid, plan), dir: [ux, uy, 0], level: 3 };
+      const gpu = fanToGpu(fan, grid);
+      const cells = discCells(grid, gpu);
+      const solid = cells.filter((c) => grid.cellType[c] === CellType.SOLID).length;
+      const fluid = cells.filter((c) => grid.cellType[c] === CellType.FLUID).length;
+      if (solid > 0 && fluid >= 4) { chosen = { wall: w.id, gpu, solid, fluid }; break; }
+    }
+    if (!chosen) throw new Error('fanInWall: no wall found');
+    solver.setFans([chosen.gpu]);
+    await run(device, solver, opts.steps);
+    const field = await solver.readField();
+    const r = scan(grid, field);
+    let solidChanged = 0, solidCells = 0;
+    for (let c = 0; c < grid.cellType.length; c++) {
+      if (grid.cellType[c] !== CellType.SOLID) continue;
+      solidCells++;
+      const v = [field[4 * c], field[4 * c + 1], field[4 * c + 2], field[4 * c + 3]];
+      if (v[0] !== 0 || v[1] !== 0 || v[2] !== 0 || v[3] !== 1) solidChanged++;
+    }
+    return {
+      t: solver.t, wall: chosen.wall, center: chosen.gpu.center, discSolid: chosen.solid, discFluid: chosen.fluid,
+      solidCells, solidChanged, nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale,
     };
   },
 

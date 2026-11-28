@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import type { Grid } from '../plan/voxelize';
 import { wgslConstants } from './d3q19';
+import { MAX_FANS, type FanGpu } from './fans';
 import type { Units } from './units';
 import lbmSource from './lbm.wgsl?raw';
 
@@ -63,6 +64,8 @@ const MAX_GROUPS = 65535;
 const PARAMS_BYTES = 64;
 const WIND_OFFSET = 48;
 const RAMP_CHUNK = 10; // steps per submit while the wind is ramping
+/** Fan uniform (binding 9): count + 3 pad u32, then MAX_FANS x 2 vec4 (center.xyz, radius), (normal.xyz, force). */
+const FANS_BYTES = 16 + MAX_FANS * 32;
 
 export class LbmSolver {
   readonly grid: Grid;
@@ -71,6 +74,7 @@ export class LbmSolver {
   private readonly F: GPUBuffer;
   private readonly types: GPUBuffer;
   private readonly sponge: GPUBuffer;
+  private readonly fans: GPUBuffer;
   private readonly fields: [GPUBuffer, GPUBuffer];
   private readonly params: [GPUBuffer, GPUBuffer];
   private readonly stepPipeline: GPUComputePipeline;
@@ -104,6 +108,7 @@ export class LbmSolver {
     const sigma = spongeSigma(grid, params.spongeDepthM ?? 1.5, params.spongeSigma ?? 0.1, params.wrap);
     this.sponge = device.createBuffer({ label: 'lbm sponge', size: sigma.byteLength, usage: S | D });
     device.queue.writeBuffer(this.sponge, 0, sigma);
+    this.fans = device.createBuffer({ label: 'lbm fans', size: FANS_BYTES, usage: GPUBufferUsage.UNIFORM | D });
     this.fields = [0, 1].map((p) =>
       device.createBuffer({ label: `lbm field ${p}`, size: n * 16, usage: S | D | R }),
     ) as [GPUBuffer, GPUBuffer];
@@ -141,6 +146,7 @@ export class LbmSolver {
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       ],
     });
     this.stepPipeline = device.createComputePipeline({
@@ -160,6 +166,7 @@ export class LbmSolver {
           { binding: 3, resource: { buffer: this.fields[p] } },
           { binding: 4, resource: { buffer: this.fields[1 - p] } },
           { binding: 7, resource: { buffer: this.sponge } },
+          { binding: 9, resource: { buffer: this.fans } },
         ],
       }),
     ) as [GPUBindGroup, GPUBindGroup];
@@ -248,6 +255,22 @@ export class LbmSolver {
     pass.end();
     this.device.queue.submit([enc.finish()]);
     this.time += n;
+  }
+
+  /**
+   * Replaces the active fans (cell units, see fanToGpu). At most MAX_FANS (16); more throws.
+   * Fans persist across reset(). The kernel forces FLUID cells only.
+   */
+  setFans(fans: FanGpu[]): void {
+    if (fans.length > MAX_FANS) throw new RangeError(`setFans: ${fans.length} fans, at most ${MAX_FANS}`);
+    const buf = new ArrayBuffer(FANS_BYTES);
+    new Uint32Array(buf, 0, 1)[0] = fans.length;
+    const f = new Float32Array(buf, 16);
+    fans.forEach((fan, k) => {
+      const o = 8 * k;
+      f.set([fan.center[0], fan.center[1], fan.center[2], fan.radius, fan.normal[0], fan.normal[1], fan.normal[2], fan.force], o);
+    });
+    this.device.queue.writeBuffer(this.fans, 0, buf);
   }
 
   /**

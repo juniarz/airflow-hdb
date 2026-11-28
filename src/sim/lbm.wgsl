@@ -1,4 +1,4 @@
-// D3Q19 lattice Boltzmann, BGK + Smagorinsky, esoteric-pull streaming, Guo forcing.
+// D3Q19 lattice Boltzmann, BGK + Smagorinsky, esoteric-pull streaming, Guo forcing (body force + fans).
 // `C` and `W` are prepended at load time by wgslConstants() (src/sim/d3q19.ts).
 //
 // Populations are SoA, F[i*N + n], and hold the shifted value f_i - w_i.
@@ -32,6 +32,39 @@ const NONE: u32 = 0xffffffffu;
 @group(0) @binding(3) var<storage, read> fieldPrev: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> fieldNext: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> sponge: array<f32>; // per-cell sigma, 0 outside the sponge
+
+// Fans (actuator discs), cell units. disc[2k] = (center.xyz, radius), disc[2k+1] = (normal.xyz, force).
+const MAX_FANS: u32 = 16u;
+const FAN_U_CAP: f32 = 0.15; // no fan force where the pre-force lattice |u| exceeds this
+struct Fans {
+  count: u32,
+  pad0: u32,
+  pad1: u32,
+  pad2: u32,
+  disc: array<vec4<f32>, 32>,
+};
+@group(0) @binding(9) var<uniform> FAN: Fans;
+
+// Fan force density at cell (x,y,z), given its pre-force velocity u0. A cell is in a disc when it lies
+// within `radius` of the axis and in [-0.5, 0.5) cells of the disc plane (half-open, so an axis-aligned
+// disc is exactly one cell thick wherever its centre sits).
+fn fanForce(x: i32, y: i32, z: i32, u0: vec3<f32>) -> vec3<f32> {
+  var acc = vec3<f32>(0.0);
+  let count = min(FAN.count, MAX_FANS);
+  if (count == 0u || dot(u0, u0) > FAN_U_CAP * FAN_U_CAP) { return acc; }
+  let p = vec3<f32>(f32(x), f32(y), f32(z));
+  for (var k = 0u; k < count; k++) {
+    let a = FAN.disc[2u * k];
+    let b = FAN.disc[2u * k + 1u];
+    let d = p - a.xyz;
+    let along = dot(d, b.xyz);
+    if (along < -0.5 || along >= 0.5) { continue; }
+    let r = d - along * b.xyz;
+    if (dot(r, r) > a.w * a.w) { continue; }
+    acc += b.w * b.xyz;
+  }
+  return acc;
+}
 
 fn cellType(n: u32) -> u32 {
   return (types[n >> 2u] >> ((n & 3u) * 8u)) & 0xffu;
@@ -148,7 +181,8 @@ fn stepMain(@builtin(global_invocation_id) gid: vec3<u32>) {
       mom += f[i] * vec3<f32>(c[i]);
     }
     let rho = 1.0 + drho;
-    let Fb = P.force;
+    // Fan force folds into the body force; its |u| cap uses the pre-force velocity mom / rho.
+    let Fb = P.force + fanForce(x, y, z, mom / rho);
     let u = (mom + 0.5 * Fb) / rho;
 
     // Equilibrium (shifted) and non-equilibrium stress.
