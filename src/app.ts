@@ -7,9 +7,9 @@ import { makeUnits, type Units } from './sim/units';
 import { checkGpuSupport, chooseDx, parseDxOverride } from './gpu';
 import { createScene } from './render/scene';
 import { createSlice } from './render/slice';
-import { StepClock } from './loop';
+import { GpuPacer, StepClock } from './loop';
 import {
-  APP_MARGIN, BENCH_STEPS, MAX_STEPS_PER_FRAME, SLICE_HEIGHT, SLICE_READ_MS, WIND_FROM_DEG, WIND_SPEED_MS,
+  APP_MARGIN, BENCH_STEPS, MAX_BATCHES_IN_FLIGHT, MAX_STEPS_PER_FRAME, SLICE_HEIGHT, SLICE_READ_MS, WIND_FROM_DEG, WIND_SPEED_MS,
 } from './config';
 
 const $ = (id: string) => {
@@ -70,7 +70,6 @@ async function main(): Promise<void> {
   if (!adapter) throw new UserFacingError('WebGPU is not available in this browser.');
 
   const device = await adapter.requestDevice({
-    requiredFeatures: [...adapter.features] as GPUFeatureName[],
     requiredLimits: {
       maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
       maxBufferSize: adapter.limits.maxBufferSize,
@@ -111,8 +110,9 @@ async function main(): Promise<void> {
   const speedFactor = 1;
   const clock = new StepClock(MAX_STEPS_PER_FRAME);
 
+  const pacer = new GpuPacer(MAX_BATCHES_IN_FLIGHT);
+
   let last = performance.now();
-  let winStart = last, winSteps = 0;
   let lastRead = -Infinity, reading = false;
   let failed = false;
   const fail = (e: unknown) => {
@@ -122,23 +122,33 @@ async function main(): Promise<void> {
     showError(`The simulation stopped: ${e instanceof Error ? e.message : String(e)}`);
     console.error(e);
   };
+  device.lost.then((info) => {
+    if (info.reason !== 'destroyed') fail(new Error(`the GPU device was lost (${info.message || 'no reason given'}). Reload the page to restart.`));
+  });
 
   view.renderer.setAnimationLoop(() => {
     try {
       const now = performance.now();
       const frameDt = Math.min(0.25, (now - last) / 1000);
       last = now;
-      const steps = clock.next(speedFactor, units.stepsPerSecond, frameDt);
-      if (steps > 0) solver.step(steps);
-      winSteps += steps;
+      // Submit only while fewer than MAX_BATCHES_IN_FLIGHT batches are outstanding. A blocked frame
+      // still adds its time to the clock, whose budget is capped at one batch (64 steps), so the
+      // next batch catches up within that cap and a slow GPU shows real time < 1, not a backlog.
+      clock.advance(speedFactor, units.stepsPerSecond, frameDt);
+      if (pacer.canSubmit()) {
+        const steps = clock.take();
+        if (steps > 0) {
+          solver.step(steps);
+          pacer.submitted(steps);
+          device.queue.onSubmittedWorkDone().then(() => pacer.completed(steps), fail);
+        }
+      }
 
-      const win = now - winStart;
-      if (win >= 1000) {
-        $('mlups').textContent = ((cells * winSteps) / (win * 1000)).toFixed(0);
-        $('rtf').textContent = ((winSteps * units.dt) / (win / 1000)).toFixed(2);
-        $('simt').textContent = (solver.t * units.dt).toFixed(1);
-        winStart = now;
-        winSteps = 0;
+      const sample = pacer.sample(now, cells, units.dt);
+      if (sample) {
+        $('mlups').textContent = sample.mlups.toFixed(0);
+        $('rtf').textContent = sample.realTime.toFixed(2);
+        $('simt').textContent = (pacer.completedSteps * units.dt).toFixed(1);
       }
 
       // Slice readback: the copy is queued right behind this frame's steps; the result lands

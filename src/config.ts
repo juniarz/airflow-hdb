@@ -13,3 +13,5 @@ export const SLICE_READ_MS = 100;
 export const MAX_STEPS_PER_FRAME = 64;
 /** Steps the startup benchmark times. */
 export const BENCH_STEPS = 200;
+/** Solver batches (one per frame) allowed on the GPU queue before the loop stops submitting. */
+export const MAX_BATCHES_IN_FLIGHT = 2;

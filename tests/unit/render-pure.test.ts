@@ -1,6 +1,6 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { planToWorld, worldToPlan, type Vec3 } from '../../src/render/coords';
-import { StepClock } from '../../src/loop';
+import { GpuPacer, StepClock } from '../../src/loop';
 
 test('planToWorld maps plan (x, y, h) to world (x, h, y); worldToPlan inverts it', () => {
   expect(planToWorld([1, 2, 3])).toEqual([1, 3, 2]);
@@ -25,4 +25,45 @@ test('StepClock averages exactly to real time and carries no backlog when capped
   const slow = new StepClock(64);
   expect(slow.next(1, 400, 1)).toBe(64); // 400 wanted, capped
   expect(slow.next(1, 400, 0)).toBe(0); // nothing carried over
+});
+
+describe('GpuPacer', () => {
+  test('blocks submission while maxInFlight batches are outstanding', () => {
+    const p = new GpuPacer(2);
+    expect(p.canSubmit()).toBe(true);
+    p.submitted(7);
+    expect(p.canSubmit()).toBe(true);
+    p.submitted(7);
+    expect(p.canSubmit()).toBe(false);
+    expect(p.inFlight).toBe(2);
+    p.completed(7);
+    expect(p.canSubmit()).toBe(true);
+  });
+
+  test('window counts completed steps only, and reports after >= 1 s', () => {
+    const p = new GpuPacer(2);
+    p.submitted(100);
+    p.submitted(100);
+    expect(p.sample(0, 1000, 0.0025)).toBeNull(); // starts the window
+    p.completed(100);
+    expect(p.sample(500, 1000, 0.0025)).toBeNull();
+    const r = p.sample(1000, 1000, 0.0025)!; // 100 completed steps in 1 s; the other 100 still pending
+    expect(r.steps).toBe(100);
+    expect(r.mlups).toBeCloseTo((1000 * 100) / 1e6);
+    expect(r.realTime).toBeCloseTo(0.25);
+    p.completed(100);
+    expect(p.sample(2000, 1000, 0.0025)!.steps).toBe(100); // window reset after reporting
+    expect(p.completedSteps).toBe(200);
+  });
+
+  test('completed() without a submitted batch throws', () => {
+    expect(() => new GpuPacer(2).completed(1)).toThrow();
+  });
+});
+
+test('StepClock.advance while blocked is capped at one batch', () => {
+  const c = new StepClock(64);
+  for (let f = 0; f < 30; f++) c.advance(1, 400, 1 / 60); // 30 blocked frames = 200 steps wanted
+  expect(c.take()).toBe(64);
+  expect(c.take()).toBe(0);
 });
