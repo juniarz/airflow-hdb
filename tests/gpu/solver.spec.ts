@@ -46,9 +46,9 @@ test('wind reaches indoors: after 5 s of SW 2.5 m/s, mean speed in bed2 at k=11 
   expect(r.meanSpeedMs).toBeGreaterThan(0.05);
 });
 
-test('toggleStorm: toggle every opening 20 times over 2000 steps under 2.5 m/s', async ({ page }) => {
+test('toggleStorm: after 2000-step spin-up, toggle every opening 20 times over 2000 steps under 2.5 m/s', async ({ page }) => {
   await open(page);
-  const r = await page.evaluate(() => gpuTests.toggleStorm({ speed: 2.5, fromDeg: 225, toggles: 20, steps: 2000 }));
+  const r = await page.evaluate(() => gpuTests.toggleStorm({ speed: 2.5, fromDeg: 225, toggles: 20, steps: 2000, spinup: 2000 }));
   console.log('toggleStorm', JSON.stringify(r));
   expect(r.nonFinite).toBe(0);
   expect(r.massDrift).toBeLessThan(0.02);
@@ -69,4 +69,12 @@ test('rest still passes with boundaries active (wind 0)', async ({ page }) => {
   expect(r.nonFinite).toBe(0);
   expect(r.maxSpeed).toBeLessThan(1e-6);
   expect(r.massDrift).toBeLessThan(1e-5);
+});
+
+test('first open of an initially closed door reinitialises at rho = 1 (D-BATH1, rested, no wind)', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.firstOpen({ opening: 'D-BATH1' }));
+  console.log('firstOpen', JSON.stringify(r));
+  expect(r.cells).toBeGreaterThan(0);
+  expect(r.maxRhoError).toBeLessThan(1e-3);
 });

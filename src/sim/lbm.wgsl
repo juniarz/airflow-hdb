@@ -212,6 +212,13 @@ fn stepMain(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(0) @binding(5) var<storage, read> reinitIdx: array<u32>;
 @group(0) @binding(6) var<storage, read_write> reinitRho: array<f32>;
 @group(0) @binding(3) var<storage, read_write> reinitPrev: array<vec4<f32>>;
+// reinitRhoMain runs before the new types are uploaded: `types` (binding 2) still holds the
+// old types and `reinitNewTypes` the new ones, so co-changed cells can be told apart.
+@group(0) @binding(8) var<storage, read> reinitNewTypes: array<u32>;
+
+fn newCellType(n: u32) -> u32 {
+  return (reinitNewTypes[n >> 2u] >> ((n & 3u) * 8u)) & 0xffu;
+}
 
 @compute @workgroup_size(64)
 fn reinitRhoMain(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -226,7 +233,8 @@ fn reinitRhoMain(@builtin(global_invocation_id) gid: vec3<u32>) {
   var count = 0.0;
   for (var i = 1u; i < 19u; i++) {
     let m = neighbour(x, y, z, c[i]);
-    if (m == NONE || cellType(m) != FLUID) { continue; }
+    // Only neighbours that were FLUID before this batch and stay FLUID (not co-changed).
+    if (m == NONE || cellType(m) != FLUID || newCellType(m) != FLUID) { continue; }
     sum += fieldPrev[m].w;
     count += 1.0;
   }

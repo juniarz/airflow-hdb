@@ -203,6 +203,28 @@ window.gpuTests = {
     return { trace };
   },
 
+  /** Open an initially closed opening on a rested grid; rho of its now-FLUID cells right after reinit. */
+  async firstOpen(opts: { opening: string }) {
+    const device = await getDevice();
+    const plan = validateFloorplan(raw);
+    const grid = voxelize(plan, 0.1);
+    const solver = await LbmSolver.create(device, grid, { units: makeUnits(0.1) });
+    await run(device, solver, 10);
+    const o = plan.openings.findIndex((x) => x.id === opts.opening);
+    if (o < 0) throw new Error(`no opening ${opts.opening}`);
+    const { indices, types } = setOpening(grid, plan, o, true);
+    solver.setCellTypes(indices, types);
+    const fluid = indices.filter((_, n) => types[n] === CellType.FLUID);
+    const f = await solver.readCells(fluid);
+    let maxRhoError = 0, rhoMin = Infinity;
+    for (let n = 0; n < fluid.length; n++) {
+      const rho = f[4 * n + 3];
+      rhoMin = Math.min(rhoMin, rho);
+      maxRhoError = Number.isFinite(rho) ? Math.max(maxRhoError, Math.abs(rho - 1)) : Infinity;
+    }
+    return { cells: fluid.length, maxRhoError, rhoMin };
+  },
+
   async stability(opts: { speed: number; fromDeg: number; steps: number }) {
     const { device, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg, true);
     await device.queue.onSubmittedWorkDone();

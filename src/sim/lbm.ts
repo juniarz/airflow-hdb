@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { CellType, type Grid } from '../plan/voxelize';
+import type { Grid } from '../plan/voxelize';
 import { wgslConstants } from './d3q19';
 import type { Units } from './units';
 import lbmSource from './lbm.wgsl?raw';
@@ -109,7 +109,8 @@ export class LbmSolver {
     ) as [GPUBuffer, GPUBuffer];
 
     this.restField = new Float32Array(n * 4);
-    for (let c = 0; c < n; c++) if (grid.cellType[c] !== CellType.SOLID) this.restField[4 * c + 3] = 1;
+    // rho = 1 in every cell, SOLID included, so a stale read of a SOLID cell's field is harmless.
+    for (let c = 0; c < n; c++) this.restField[4 * c + 3] = 1;
 
     const groups = Math.ceil(n / WG);
     const gx = Math.min(groups, MAX_GROUPS);
@@ -280,7 +281,6 @@ export class LbmSolver {
       cellType[c] = t;
       if (bytes[c] === t) continue;
       bytes[c] = t;
-      this.restField[4 * c + 3] = t === CellType.SOLID ? 0 : 1;
       changed.push(c);
       lo = Math.min(lo, c >> 2);
       hi = Math.max(hi, c >> 2);
@@ -288,7 +288,10 @@ export class LbmSolver {
     const count = changed.length;
     if (count === 0) return;
     const d = this.device;
-    d.queue.writeBuffer(this.types, lo * 4, this.packedTypes, lo, hi - lo + 1);
+    // The rho pass must see the old types in `this.types`, so it is submitted before the
+    // upload; the new types go to a temporary buffer it reads alongside.
+    const newTypes = d.createBuffer({ label: 'lbm reinit new types', size: this.packedTypes.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(newTypes, 0, this.packedTypes);
 
     const p = this.time % 2; // the next step reads fields[p] as fieldPrev
     const idxBuf = d.createBuffer({ label: 'lbm reinit idx', size: count * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -302,6 +305,7 @@ export class LbmSolver {
         { binding: 3, resource: { buffer: this.fields[p] } },
         { binding: 5, resource: { buffer: idxBuf } },
         { binding: 6, resource: { buffer: rhoBuf } },
+        { binding: 8, resource: { buffer: newTypes } },
       ],
     });
     const applyGroup = d.createBindGroup({
@@ -325,11 +329,17 @@ export class LbmSolver {
       ],
     });
     const groups = Math.ceil(count / WG);
+    const rhoEnc = d.createCommandEncoder({ label: 'lbm reinit rho' });
+    const rhoPass = rhoEnc.beginComputePass({ label: 'lbm reinit rho' });
+    rhoPass.setPipeline(this.reinitRhoPipeline);
+    rhoPass.setBindGroup(0, rhoGroup);
+    rhoPass.dispatchWorkgroups(groups);
+    rhoPass.end();
+    d.queue.submit([rhoEnc.finish()]);
+    d.queue.writeBuffer(this.types, lo * 4, this.packedTypes, lo, hi - lo + 1);
+
     const enc = d.createCommandEncoder({ label: 'lbm reinit' });
     const pass = enc.beginComputePass({ label: 'lbm reinit' });
-    pass.setPipeline(this.reinitRhoPipeline);
-    pass.setBindGroup(0, rhoGroup);
-    pass.dispatchWorkgroups(groups);
     pass.setPipeline(this.reinitApplyPipeline);
     pass.setBindGroup(0, applyGroup);
     pass.dispatchWorkgroups(groups);
@@ -340,6 +350,7 @@ export class LbmSolver {
     d.queue.submit([enc.finish()]);
     idxBuf.destroy();
     rhoBuf.destroy();
+    newTypes.destroy();
   }
 
   readField(): Promise<Float32Array> {
@@ -382,7 +393,7 @@ export class LbmSolver {
     }
   }
 
-  /** All non-SOLID cells to rest equilibrium (rho = 1, u = 0); t = 0. */
+  /** Every cell to rest equilibrium (rho = 1, u = 0; SOLID fields too); t = 0. */
   reset(): void {
     const enc = this.device.createCommandEncoder({ label: 'lbm reset' });
     enc.clearBuffer(this.F); // shifted populations f - w = 0 is rest equilibrium at rho = 1
