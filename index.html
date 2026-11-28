@@ -7,7 +7,6 @@
     <link rel="icon" href="data:," />
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; font: 13px/1.4 system-ui, -apple-system, sans-serif; background: #eef1f5; }
-      #view { display: block; width: 100vw; height: 100vh; }
       #hud { position: fixed; top: 8px; left: 8px; padding: 6px 10px; border-radius: 6px; background: rgba(255,255,255,0.85); color: #1f2430; font-variant-numeric: tabular-nums; pointer-events: none; }
       #hud span { font-weight: 600; }
       #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #39404f; font-size: 15px; pointer-events: none; }
@@ -19,7 +18,8 @@
     </style>
   </head>
   <body>
-    <canvas id="view"></canvas>
+    <div id="stage"><canvas id="view"></canvas><div id="labels"></div></div>
+    <div id="panel"></div>
     <div id="hud">
       <span id="mlups">–</span> MLUPS · real time <span id="rtf">–</span>× · dx <span id="dx">–</span> · t <span id="simt">–</span> s
     </div>

@@ -23,3 +23,47 @@ test('no WebGPU: readable full-page message instead of a blank page', async ({ p
   await expect(page.locator('#error')).toBeVisible({ timeout: 10_000 });
   await expect(page.locator('#error-msg')).toContainText('WebGPU');
 });
+
+const ready = async (page: import('@playwright/test').Page) => {
+  await page.goto('http://localhost:5179/');
+  await expect
+    .poll(async () => parseFloat((await page.locator('#mlups').textContent()) ?? '') || 0, { timeout: 20_000 })
+    .toBeGreaterThan(0);
+};
+
+const achOf = async (page: import('@playwright/test').Page, room: string) =>
+  parseFloat((await page.locator(`#stats tr[data-room="${room}"] td`).nth(2).textContent()) ?? '');
+
+test('NE preset button sets dial to 45 and speed 3', async ({ page }) => {
+  await ready(page);
+  await page.locator('#preset-ne').click();
+  await expect(page.locator('#compass')).toHaveAttribute('data-deg', '45');
+  await expect(page.locator('#wind-deg')).toHaveText('45');
+  await expect(page.locator('#wind-speed')).toHaveValue('3');
+  expect(await page.evaluate(() => (window as any).__app.getScenario())).toMatchObject({ windFromDeg: 45, windSpeed: 3 });
+  await page.locator('#preset-calm').click();
+  expect(await page.evaluate(() => (window as any).__app.getScenario())).toMatchObject({ windFromDeg: 45, windSpeed: 0.3 });
+});
+
+test('stats table has one row per room (10) with ACH numbers', async ({ page }) => {
+  await ready(page);
+  await expect(page.locator('#stats tr.stat-row')).toHaveCount(10);
+  await expect.poll(async () => achOf(page, 'living_dining'), { timeout: 10_000 }).not.toBeNaN();
+  for (const id of ['main_bed', 'bed2', 'bed3', 'corridor', 'living_dining', 'kitchen', 'yard', 'bath1', 'bath2', 'shelter']) {
+    expect(await achOf(page, id)).not.toBeNaN();
+  }
+  await expect(page.locator('.room-label')).toHaveCount(10);
+});
+
+test('unticking W-LD-W in checklist turns its 3D cells red and updates stats within 2 s', async ({ page }) => {
+  await ready(page);
+  // let the 4 s wind ramp and the flow develop (simulated seconds) so the ACH is not a start-up transient
+  await expect.poll(async () => parseFloat((await page.locator('#simt').textContent()) ?? '') || 0, { timeout: 40_000 }).toBeGreaterThan(8);
+  const before = await achOf(page, 'living_dining');
+  expect(await page.evaluate(() => (window as any).__app.isOpeningVisualOpen('W-LD-W'))).toBe(true);
+  await page.locator('#open-W-LD-W').uncheck();
+  expect(await page.evaluate(() => (window as any).__app.isOpeningVisualOpen('W-LD-W'))).toBe(false);
+  expect(await page.evaluate(() => (window as any).__app.getScenario().open['W-LD-W'])).toBe(false);
+  // the table must show a clearly different ACH (> 5 % change) within 2 s
+  await expect.poll(async () => Math.abs((await achOf(page, 'living_dining')) - before) / before, { timeout: 2_000, intervals: [250] }).toBeGreaterThan(0.05);
+});

@@ -15,3 +15,6 @@ export const MAX_STEPS_PER_FRAME = 64;
 export const BENCH_STEPS = 200;
 /** Solver batches (one per frame) allowed on the GPU queue before the loop stops submitting. */
 export const MAX_BATCHES_IN_FLIGHT = 2;
+/** Room stats are refreshed this often (ms), from the slice at STATS_HEIGHT. */
+export const STATS_READ_MS = 500;
+export const STATS_HEIGHT = 1.1;

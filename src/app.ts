@@ -1,15 +1,22 @@
 import raw from './plan/floorplan.json';
 import { validateFloorplan } from './plan/schema';
-import { voxelize, type Grid } from './plan/voxelize';
+import { setOpening, voxelize, type Grid } from './plan/voxelize';
 import { assignWindBoundaries, windVectorPlan } from './sim/boundaries';
 import { LbmSolver } from './sim/lbm';
+import {
+  buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, interfaceIndices, openingFlows, roomStats, sampleIndices,
+} from './sim/stats';
 import { makeUnits, type Units } from './sim/units';
 import { checkGpuSupport, chooseDx, parseDxOverride } from './gpu';
 import { createScene } from './render/scene';
 import { createSlice } from './render/slice';
 import { GpuPacer, StepClock } from './loop';
+import { createLabels } from './render/labels';
+import { createPanel } from './ui/panel';
+import { defaultScenario, type Scenario } from './ui/scenario';
+import './ui/panel.css';
 import {
-  APP_MARGIN, BENCH_STEPS, MAX_BATCHES_IN_FLIGHT, MAX_STEPS_PER_FRAME, SLICE_HEIGHT, SLICE_READ_MS, WIND_FROM_DEG, WIND_SPEED_MS,
+  APP_MARGIN, BENCH_STEPS, MAX_BATCHES_IN_FLIGHT, MAX_STEPS_PER_FRAME, SLICE_HEIGHT, SLICE_READ_MS, STATS_HEIGHT, STATS_READ_MS,
 } from './config';
 
 const $ = (id: string) => {
@@ -95,19 +102,96 @@ async function main(): Promise<void> {
   const slice = createSlice(view.scene, g);
   slice.setHeight(SLICE_HEIGHT);
 
-  // Fixed SW monsoon until the UI (Task 10).
-  const dir = windVectorPlan(WIND_FROM_DEG, plan.northAngleDeg);
-  const changed = assignWindBoundaries(g, dir);
-  const types = new Uint8Array(changed.length);
-  for (let n = 0; n < changed.length; n++) types[n] = g.cellType[changed[n]];
-  solver.setCellTypes(changed, types);
-  const s = WIND_SPEED_MS / units.uScale;
-  solver.setWind([s * dir[0], s * dir[1], 0]);
+  // Scenario: wind, openings (fans arrive in Task 12). applyScenario diffs against the previous one.
+  const visualOpen = new Map<string, boolean>(plan.openings.map((o) => [o.id, o.initiallyOpen]));
+  const applyScenario = (next: Scenario, prev: Scenario | null, forceWind = false): void => {
+    plan.openings.forEach((op, o) => {
+      const want = next.open[op.id] ?? op.initiallyOpen;
+      if (visualOpen.get(op.id) === want) return;
+      const { indices, types } = setOpening(g, plan, o, want);
+      solver.setCellTypes(indices, types);
+      view.setOpeningVisual(o, want);
+      visualOpen.set(op.id, want);
+    });
+    const dirChanged = !prev || prev.windFromDeg !== next.windFromDeg;
+    const dir = windVectorPlan(next.windFromDeg, plan.northAngleDeg);
+    if (dirChanged) {
+      const changed = assignWindBoundaries(g, dir);
+      const types = new Uint8Array(changed.length);
+      for (let n = 0; n < changed.length; n++) types[n] = g.cellType[changed[n]];
+      if (changed.length) solver.setCellTypes(changed, types);
+    }
+    if (forceWind || dirChanged || !prev || prev.windSpeed !== next.windSpeed) {
+      const s = next.windSpeed / units.uScale;
+      solver.setWind([s * dir[0], s * dir[1], 0]);
+    }
+  };
+  let scenario = defaultScenario(plan);
+  applyScenario(scenario, null, true);
+
+  const sim = { playing: true, speed: 1 };
+  let simBase = 0; // completed steps at the last reset
+  let inFlightSteps = 0;
+  const labels = createLabels($('labels'), plan, view.camera);
+  const setScenario = (next: Scenario): void => {
+    applyScenario(next, scenario);
+    scenario = next;
+    panel.sync(next);
+  };
+  const panel = createPanel($('panel'), plan, scenario, SLICE_HEIGHT, {
+    onScenario: setScenario,
+    onSliceHeight: (z) => slice.setHeight(z),
+    onPlay: (p) => { sim.playing = p; },
+    onSimSpeed: (f) => { sim.speed = f; },
+    onReset: () => {
+      solver.reset();
+      simBase = pacer.completedSteps + inFlightSteps;
+      applyScenario(scenario, null, true);
+    },
+  });
+  if (import.meta.env.DEV) {
+    (window as unknown as { __app: unknown }).__app = {
+      getScenario: () => scenario,
+      applyScenario: (s: Scenario) => setScenario(s),
+      isOpeningVisualOpen: (id: string) => visualOpen.get(id),
+    };
+  }
+
+  // Click an opening in 3D to toggle it (a drag is an orbit, not a click).
+  let down: { x: number; y: number } | null = null;
+  canvas.addEventListener('pointerdown', (ev) => { down = { x: ev.clientX, y: ev.clientY }; });
+  canvas.addEventListener('pointerup', (ev) => {
+    const d = down;
+    down = null;
+    if (!d || ev.button !== 0 || Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 5) return;
+    const o = view.pickOpening(ev);
+    if (o === null) return;
+    const id = plan.openings[o].id;
+    setScenario({ ...scenario, open: { ...scenario.open, [id]: !(scenario.open[id] ?? plan.openings[o].initiallyOpen) } });
+  });
+
+  // Room stats: opening and interface samples gathered in one read, plus the 1.1 m slice, every STATS_READ_MS.
+  const fluxSamples = buildFluxSamples(plan, g);
+  const faceSamples = buildInterfaceSamples(plan, g);
+  const fluxIdx = sampleIndices(fluxSamples), faceIdx = interfaceIndices(faceSamples);
+  const gatherIdx = new Uint32Array(fluxIdx.length + faceIdx.length);
+  gatherIdx.set(fluxIdx, 0);
+  gatherIdx.set(faceIdx, fluxIdx.length);
+  const statsK = heightToK(g, STATS_HEIGHT);
+  let statsBusy = false, lastStats = -Infinity;
+  const refreshStats = async (): Promise<void> => {
+    // both copies are queued synchronously, right behind the latest steps
+    const [cellsData, sliceData] = await Promise.all([solver.readCells(gatherIdx), solver.readSlice(statsK)]);
+    const flows = openingFlows(fluxSamples, cellsData.subarray(0, 4 * fluxIdx.length), units, g);
+    const faceFlow = interfaceFlows(faceSamples, cellsData.subarray(4 * fluxIdx.length), units);
+    const st = roomStats(plan, g, flows, sliceData, statsK, units, faceSamples, faceFlow);
+    panel.setStats(st);
+    labels.update(st);
+  };
 
   $('status').hidden = true;
   $('dx').textContent = `${dx * 100} cm`;
   const cells = cellsOf(g);
-  const speedFactor = 1;
   const clock = new StepClock(MAX_STEPS_PER_FRAME);
 
   const pacer = new GpuPacer(MAX_BATCHES_IN_FLIGHT);
@@ -134,13 +218,14 @@ async function main(): Promise<void> {
       // Submit only while fewer than MAX_BATCHES_IN_FLIGHT batches are outstanding. A blocked frame
       // still adds its time to the clock, whose budget is capped at one batch (64 steps), so the
       // next batch catches up within that cap and a slow GPU shows real time < 1, not a backlog.
-      clock.advance(speedFactor, units.stepsPerSecond, frameDt);
-      if (pacer.canSubmit()) {
+      if (sim.playing) clock.advance(sim.speed, units.stepsPerSecond, frameDt);
+      if (sim.playing && pacer.canSubmit()) {
         const steps = clock.take();
         if (steps > 0) {
           solver.step(steps);
           pacer.submitted(steps);
-          device.queue.onSubmittedWorkDone().then(() => pacer.completed(steps), fail);
+          inFlightSteps += steps;
+          device.queue.onSubmittedWorkDone().then(() => { pacer.completed(steps); inFlightSteps -= steps; }, fail);
         }
       }
 
@@ -148,7 +233,13 @@ async function main(): Promise<void> {
       if (sample) {
         $('mlups').textContent = sample.mlups.toFixed(0);
         $('rtf').textContent = sample.realTime.toFixed(2);
-        $('simt').textContent = (pacer.completedSteps * units.dt).toFixed(1);
+      }
+      $('simt').textContent = (Math.max(0, pacer.completedSteps - simBase) * units.dt).toFixed(1);
+
+      if (!statsBusy && now - lastStats >= STATS_READ_MS) {
+        statsBusy = true;
+        lastStats = now;
+        refreshStats().catch(fail).finally(() => { statsBusy = false; });
       }
 
       // Slice readback: the copy is queued right behind this frame's steps; the result lands
@@ -164,6 +255,7 @@ async function main(): Promise<void> {
       }
 
       view.render();
+      labels.frame();
     } catch (e) {
       fail(e);
     }
