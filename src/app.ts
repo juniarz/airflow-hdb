@@ -7,6 +7,7 @@ import { makeUnits, type Units } from './sim/units';
 import { checkGpuSupport, chooseDx, parseDxOverride } from './gpu';
 import { createScene } from './render/scene';
 import { createSlice } from './render/slice';
+import { StepClock } from './loop';
 import {
   APP_MARGIN, BENCH_STEPS, MAX_STEPS_PER_FRAME, SLICE_HEIGHT, SLICE_READ_MS, WIND_FROM_DEG, WIND_SPEED_MS,
 } from './config';
@@ -108,6 +109,7 @@ async function main(): Promise<void> {
   $('dx').textContent = `${dx * 100} cm`;
   const cells = cellsOf(g);
   const speedFactor = 1;
+  const clock = new StepClock(MAX_STEPS_PER_FRAME);
 
   let last = performance.now();
   let winStart = last, winSteps = 0;
@@ -126,7 +128,7 @@ async function main(): Promise<void> {
       const now = performance.now();
       const frameDt = Math.min(0.25, (now - last) / 1000);
       last = now;
-      const steps = Math.min(MAX_STEPS_PER_FRAME, Math.round(speedFactor * units.stepsPerSecond * frameDt));
+      const steps = clock.next(speedFactor, units.stepsPerSecond, frameDt);
       if (steps > 0) solver.step(steps);
       winSteps += steps;
 

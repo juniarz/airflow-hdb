@@ -45,7 +45,8 @@ test('speedColor(0) is blue-dominant, speedColor(3) is red-dominant', () => {
   const [r3, g3, b3] = speedColor(3);
   expect(r3).toBeGreaterThan(g3);
   expect(r3).toBeGreaterThan(b3);
-  expect(speedColor(2)).toEqual(speedColor(3)); // saturates at 2 m/s
+  expect(speedColor(4)).toEqual(speedColor(6)); // saturates at 4 m/s
+  expect(speedColor(2)).not.toEqual(speedColor(4));
   for (const v of [...speedColor(0.7), ...speedColor(1.4)]) {
     expect(v).toBeGreaterThanOrEqual(0);
     expect(v).toBeLessThanOrEqual(1);

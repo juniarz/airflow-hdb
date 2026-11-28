@@ -6,6 +6,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Floorplan } from '../plan/schema';
 import { CellType, cellCenter, idx, type Grid } from '../plan/voxelize';
 import { windVectorPlan } from '../sim/boundaries';
+import { planToWorld, worldToPlan } from './coords';
 
 export type View = 'top' | 'isoNE' | 'isoSW' | 'front';
 
@@ -30,8 +31,8 @@ const WALL_STRUCTURAL = new Color(0x4a4f5c);
 const OPEN = new Color(0x22c55e);
 const CLOSED = new Color(0xef4444);
 
-/** Plan (x, y, height) to three.js world: plan x -> x, plan y -> -z, height -> y. */
-export const planToWorld = (x: number, y: number, z: number): Vector3 => new Vector3(x, z, -y);
+/** Plan (x, y, height) as a three.js world Vector3 (coords.ts: plan x -> x, plan y -> +z, height -> y). */
+const worldVec = (x: number, y: number, z: number): Vector3 => new Vector3(...planToWorld([x, y, z]));
 
 function planBounds(plan: Floorplan) {
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
@@ -63,7 +64,7 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
   scene.add(sun);
 
   const b = planBounds(plan);
-  const target = planToWorld(b.cx, b.cy, 0);
+  const target = worldVec(b.cx, b.cy, 0);
 
   // Ground under the whole domain, just below the floor so the slice and walls sit on it.
   const ground = new Mesh(
@@ -71,7 +72,7 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
     new MeshBasicMaterial({ color: 0xd9dde4 }),
   );
   ground.rotation.x = -Math.PI / 2;
-  ground.position.set((g.nx * g.dx) / 2 - g.margin, -0.01, -((g.ny * g.dx) / 2 - g.margin));
+  ground.position.set((g.nx * g.dx) / 2 - g.margin, -0.01, (g.ny * g.dx) / 2 - g.margin);
   scene.add(ground);
 
   // Wall cells: SOLID, 1 <= k <= nz-2, not part of an opening (openings get their own mesh, so a
@@ -92,7 +93,7 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
   const placeCell = (mesh: InstancedMesh, n: number, c: number) => {
     const i = c % g.nx, j = Math.floor(c / g.nx) % g.ny, k = Math.floor(c / (g.nx * g.ny));
     const [x, y, z] = cellCenter(g, i, j, k);
-    const p = planToWorld(x, y, z);
+    const p = worldVec(x, y, z);
     m.makeTranslation(p.x, p.y, p.z);
     mesh.setMatrixAt(n, m);
   };
@@ -149,13 +150,13 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
   /** Horizontal unit vector (world x, z) pointing toward compass bearing `deg`. */
   const toward = (deg: number) => {
     const [px, py] = windVectorPlan(deg + 180, plan.northAngleDeg);
-    return new Vector3(px, 0, -py);
+    return worldVec(px, py, 0);
   };
   const dist = b.size * 1.25;
   const setView = (v: View) => {
     const t = controls.target;
     if (v === 'top') {
-      // tiny offset toward plan -y (three +z) so "up" on screen is plan -y, the page top
+      // tiny offset toward three +z (plan +y), so screen-up is three -z = plan -y: the drawing's top edge
       camera.position.set(t.x, t.y + dist * 1.1, t.z + 0.001);
     } else if (v === 'front') {
       const d = toward(180).multiplyScalar(dist);
@@ -196,7 +197,8 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
     pickFloor(ev) {
       aim(ev);
       if (!raycaster.ray.intersectPlane(floor, hit)) return null;
-      return [hit.x, -hit.z];
+      const [px, py] = worldToPlan([hit.x, hit.y, hit.z]);
+      return [px, py];
     },
     render() {
       controls.update();

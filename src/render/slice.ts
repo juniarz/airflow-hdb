@@ -7,23 +7,25 @@ import { heightToK } from '../sim/stats';
 
 type RGB = [number, number, number];
 
-/** Colour ramp stops over 0..SPEED_MAX m/s: blue, cyan, green, yellow, red. */
-const STOPS: RGB[] = [
-  [0.05, 0.15, 0.85],
-  [0.0, 0.65, 0.95],
-  [0.1, 0.8, 0.3],
-  [0.95, 0.8, 0.05],
-  [0.85, 0.1, 0.05],
+/** Colour ramp stops (m/s, RGB): blue, cyan, green, yellow, orange, red; flat above SPEED_MAX. */
+const STOPS: [number, RGB][] = [
+  [0.0, [0.05, 0.15, 0.85]],
+  [0.8, [0.0, 0.65, 0.95]],
+  [1.6, [0.1, 0.8, 0.3]],
+  [2.4, [0.95, 0.8, 0.05]],
+  [3.2, [0.95, 0.45, 0.05]],
+  [4.0, [0.85, 0.1, 0.05]],
 ];
-export const SPEED_MAX = 2; // m/s at the top of the ramp
+export const SPEED_MAX = 4; // m/s at the top of the ramp
 const SOLID_RGB: RGB = [0.45, 0.45, 0.48];
 
-/** Speed (m/s) to display (sRGB) RGB in [0, 1]: 0 -> blue, >= 2 m/s -> red. */
+/** Speed (m/s) to display (sRGB) RGB in [0, 1]: 0 -> blue, >= 4 m/s -> red. */
 export function speedColor(ms: number): RGB {
-  const t = Math.min(1, Math.max(0, (Number.isFinite(ms) ? ms : 0) / SPEED_MAX)) * (STOPS.length - 1);
-  const i = Math.min(STOPS.length - 2, Math.floor(t));
-  const f = t - i;
-  const a = STOPS[i], b = STOPS[i + 1];
+  const s = Math.min(SPEED_MAX, Math.max(0, Number.isFinite(ms) ? ms : 0));
+  let i = 0;
+  while (i < STOPS.length - 2 && s > STOPS[i + 1][0]) i++;
+  const [s0, a] = STOPS[i], [s1, b] = STOPS[i + 1];
+  const f = (s - s0) / (s1 - s0);
   return [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2])];
 }
 
@@ -36,8 +38,8 @@ export interface Slice {
 }
 
 /**
- * Horizontal speed slice over the whole domain, one texel per cell column. World mapping:
- * plan x -> three x, plan y -> three -z, height -> three y. SOLID cells are drawn grey.
+ * Horizontal speed slice over the whole domain, one texel per cell column. World mapping (coords.ts):
+ * plan x -> three x, plan y -> three +z, height -> three y. SOLID cells are drawn grey.
  */
 export function createSlice(scene: Scene, g: Grid): Slice {
   const { nx, ny, dx, margin } = g;
@@ -47,14 +49,14 @@ export function createSlice(scene: Scene, g: Grid): Slice {
   tex.minFilter = NearestFilter;
   tex.colorSpace = SRGBColorSpace;
   tex.needsUpdate = true;
-  // PlaneGeometry lies in local xy; rotating -90 deg about x maps local (x, y) to world (x, 0, -y),
+  // PlaneGeometry lies in local xy; rotating +90 deg about x maps local (x, y) to world (x, 0, +y),
   // so local y = plan y and texel row j (v increasing) runs along plan +y.
   const geo = new PlaneGeometry(nx * dx, ny * dx);
   const mat = new MeshBasicMaterial({ map: tex, side: DoubleSide, transparent: true, opacity: 0.9, depthWrite: false });
   const mesh = new Mesh(geo, mat);
   mesh.name = 'speed-slice';
-  mesh.rotation.x = -Math.PI / 2;
-  mesh.position.set((nx * dx) / 2 - margin, 0, -((ny * dx) / 2 - margin));
+  mesh.rotation.x = Math.PI / 2;
+  mesh.position.set((nx * dx) / 2 - margin, 0, (ny * dx) / 2 - margin);
   mesh.renderOrder = 1;
   scene.add(mesh);
 
