@@ -3,6 +3,7 @@ import { validateFloorplan, type Floorplan } from '../../src/plan/schema';
 import { CellType, idx, setOpening, voxelize, type Grid } from '../../src/plan/voxelize';
 import { assignWindBoundaries, windVectorPlan } from '../../src/sim/boundaries';
 import { LbmSolver, type SolverParams } from '../../src/sim/lbm';
+import { buildFluxSamples, openingFlows, roomStats, sampleIndices } from '../../src/sim/stats';
 import { makeUnits, type Units } from '../../src/sim/units';
 
 declare global {
@@ -281,6 +282,48 @@ window.gpuTests = {
       t: solver.t, changedCells, nonFinite: r.nonFinite,
       massDrift: Math.abs(r.mass - m0) / m0, maxSpeedMs: r.maxU * units.uScale,
     };
+  },
+
+  /**
+   * Flux balance: spin up `spinup` s, then average opening flows over `average` s (sampled every 100 steps).
+   * ratio = |net into flat| / total inflow over the openings that touch 'outside'.
+   */
+  async fluxBalance(opts: { speed: number; fromDeg: number; spinup: number; average: number; k?: number }) {
+    const { device, plan, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg, true);
+    await run(device, solver, Math.round(opts.spinup * units.stepsPerSecond));
+    const samples = buildFluxSamples(plan, grid);
+    const indices = sampleIndices(samples);
+    const sampleEvery = 100;
+    const n = Math.max(1, Math.round((opts.average * units.stepsPerSecond) / sampleEvery));
+    const mean = new Float64Array(samples.length);
+    const inflowSeries: number[] = [];
+    for (let s = 0; s < n; s++) {
+      await run(device, solver, sampleEvery);
+      const flows = openingFlows(samples, await solver.readCells(indices), units, grid);
+      flows.forEach((f, o) => { mean[o] += f / n; });
+      let inflow = 0;
+      plan.openings.forEach((op, o) => {
+        const out0 = op.rooms[0] === 'outside', out1 = op.rooms[1] === 'outside';
+        if (out0 === out1) return;
+        inflow += Math.max(0, out0 ? flows[o] : -flows[o]);
+      });
+      inflowSeries.push(inflow);
+    }
+    let net = 0, inflow = 0;
+    const perOpening: Record<string, number> = {};
+    plan.openings.forEach((op, o) => {
+      perOpening[op.id] = mean[o];
+      const out0 = op.rooms[0] === 'outside', out1 = op.rooms[1] === 'outside';
+      if (out0 === out1) return;
+      const into = out0 ? mean[o] : -mean[o];
+      net += into;
+      inflow += Math.max(0, into);
+    });
+    const k = opts.k ?? 11;
+    const rooms = roomStats(plan, grid, mean, await solver.readSlice(k), k, units).map((r) => ({
+      id: r.roomId, meanSpeed: +r.meanSpeed.toFixed(3), ach: +r.ach.toFixed(1), rating: r.rating,
+    }));
+    return { t: solver.t, samples: n, net, inflow, ratio: inflow > 0 ? Math.abs(net) / inflow : Infinity, perOpening, rooms, inflowSeries };
   },
 
   async windChange(opts: { speed: number; fromDeg: number; toDeg: number; stepsBefore: number; stepsAfter: number }) {

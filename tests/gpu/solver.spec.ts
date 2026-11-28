@@ -78,3 +78,12 @@ test('first open of an initially closed door reinitialises at rho = 1 (D-BATH1, 
   expect(r.cells).toBeGreaterThan(0);
   expect(r.maxRhoError).toBeLessThan(1e-3);
 });
+
+test('flux balance: SW 2.5 m/s, all open, 20 s spin-up: |net into flat| / total inflow < 0.05', async ({ page }) => {
+  test.setTimeout(600_000);
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.fluxBalance({ speed: 2.5, fromDeg: 225, spinup: 20, average: 2 }));
+  console.log('fluxBalance', JSON.stringify(r));
+  expect(r.inflow).toBeGreaterThan(0);
+  expect(r.ratio).toBeLessThan(0.05);
+});
