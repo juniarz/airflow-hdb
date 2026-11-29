@@ -111,3 +111,58 @@ test('smoke from a closed opening falls back to everywhere with a note; opening 
   await page.locator('#smoke-off').check();
   await expect(page.locator('#smoke-note')).toHaveText('');
 });
+
+const simT = async (page: import('@playwright/test').Page) => parseFloat((await page.locator('#simt').textContent()) ?? '') || 0;
+const client = (page: import('@playwright/test').Page, x: number, y: number, z = 0) =>
+  page.evaluate(([a, b, c]) => (window as any).__app.planToClient(a, b, c) as { x: number; y: number }, [x, y, z]);
+
+test('add standing fan in living room at level 3: panel lists it, speed near it rises above 1 m/s within 10 s', async ({ page }) => {
+  await ready(page);
+  await page.locator('#op-allClosed').click(); // still air, so any speed is the fan's
+  await page.locator('#fan-kind').selectOption('standing');
+  await page.locator('#fan-add').click();
+  const p = await client(page, 10, 3);
+  await page.mouse.click(p.x, p.y);
+  await expect(page.locator('#fan-list .fan-row')).toHaveCount(1);
+  await expect(page.locator('#fan-list .fan-row')).toContainText('Standing');
+  await page.locator('#fan-list .fan-level').selectOption('3');
+  const fans = await page.evaluate(() => (window as any).__app.getScenario().fans);
+  expect(fans).toHaveLength(1);
+  expect(fans[0]).toMatchObject({ id: 'f1', kind: 'standing', level: 3 });
+  expect(fans[0].pos[2]).toBe(1);
+  const t0 = await simT(page);
+  const ahead = fans[0].pos[0] + 0.5;
+  const speed = () => page.evaluate(([x, y]) => (window as any).__app.speedAt(x, y, 1.0) as Promise<number>, [ahead, fans[0].pos[1]]);
+  await expect.poll(async () => (await simT(page)) - t0, { timeout: 60_000 }).toBeGreaterThan(10);
+  const v = await speed();
+  console.log('speed 0.5 m ahead of the fan', v);
+  expect(v).toBeGreaterThan(1);
+  // Delete removes it
+  await page.locator('#fan-list .fan-del').click();
+  await expect(page.locator('#fan-list .fan-row')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__app.getScenario().fans)).toHaveLength(0);
+});
+
+test('placing a fan outside the flat shows a toast and adds nothing; dragging the arrow tip aims the fan', async ({ page }) => {
+  await ready(page);
+  await page.locator('#fan-add').click();
+  const out = await client(page, -1.5, -1.5);
+  await page.mouse.click(out.x, out.y);
+  await expect(page.locator('.toast')).toContainText('inside the flat');
+  expect(await page.evaluate(() => (window as any).__app.getScenario().fans)).toHaveLength(0);
+  await expect(page.locator('.toast')).toHaveCount(0, { timeout: 5_000 });
+  // place for real (the mode is still on), then drag the tip from +x round to +y
+  const at = await client(page, 10, 3);
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator('#fan-list .fan-row')).toHaveCount(1);
+  const tip = await client(page, 10.7, 3, 1.0);
+  const to = await client(page, 10, 5);
+  await page.mouse.move(tip.x, tip.y);
+  await page.mouse.down();
+  await page.mouse.move((tip.x + to.x) / 2, (tip.y + to.y) / 2, { steps: 5 });
+  await page.mouse.move(to.x, to.y, { steps: 5 });
+  await page.mouse.up();
+  const dir = await page.evaluate(() => (window as any).__app.getScenario().fans[0].dir as number[]);
+  expect(dir[1]).toBeGreaterThan(0.9);
+  expect(Math.abs(dir[2])).toBeLessThan(1e-6);
+});

@@ -1,11 +1,13 @@
 import {
-  BoxGeometry, Color, HemisphereLight, DirectionalLight, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial,
-  MeshLambertMaterial, PerspectiveCamera, Plane, PlaneGeometry, Raycaster, Scene, Vector2, Vector3, WebGPURenderer,
+  BoxGeometry, Color, ConeGeometry, CylinderGeometry, Group, HemisphereLight, DirectionalLight, InstancedMesh, Matrix4, Mesh,
+  MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, Plane, PlaneGeometry, Quaternion, Raycaster, Scene, SphereGeometry,
+  Vector2, Vector3, WebGPURenderer,
 } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Floorplan } from '../plan/schema';
 import { CellType, cellCenter, idx, type Grid } from '../plan/voxelize';
 import { windVectorPlan } from '../sim/boundaries';
+import type { Fan } from '../sim/fans';
 import { planToWorld, worldToPlan } from './coords';
 
 export type View = 'top' | 'isoNE' | 'isoSW' | 'front';
@@ -22,6 +24,10 @@ export interface SceneHandles {
   pickOpening(ev: PointerEvent): number | null;
   /** Plan metres [x, y] where the pointer ray meets the floor (height 0), or null. */
   pickFloor(ev: PointerEvent): [number, number] | null;
+  /** Rebuilds the fan meshes (a disc and a direction arrow each); the selected fan is highlighted. */
+  setFans(fans: readonly Fan[], selectedId: string | null): void;
+  /** Id of the standing fan whose arrow tip is under the pointer, or null. */
+  pickFanTip(ev: PointerEvent): string | null;
   /** Renders one frame (call from the animation loop). */
   render(): void;
 }
@@ -30,6 +36,11 @@ const WALL = new Color(0xc9ccd4);
 const WALL_STRUCTURAL = new Color(0x4a4f5c);
 const OPEN = new Color(0x22c55e);
 const CLOSED = new Color(0xef4444);
+const FAN_COLOR = new Color(0x1d4ed8);
+const FAN_SELECTED = new Color(0xf59e0b);
+/** Length (m) of the direction arrow beyond the hub. */
+const ARROW_LEN = 0.7;
+const Y_AXIS = new Vector3(0, 1, 0);
 
 /** Plan (x, y, height) as a three.js world Vector3 (coords.ts: plan x -> x, plan y -> +z, height -> y). */
 const worldVec = (x: number, y: number, z: number): Vector3 => new Vector3(...planToWorld([x, y, z]));
@@ -187,8 +198,56 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
   const floor = new Plane(new Vector3(0, 1, 0), 0);
   const hit = new Vector3();
 
+  // Fans: rebuilt wholesale on every change (at most 16).
+  const fanGroup = new Group();
+  scene.add(fanGroup);
+  const discGeo = new CylinderGeometry(0.5, 0.5, 0.04, 32);
+  const shaftGeo = new CylinderGeometry(0.02, 0.02, ARROW_LEN - 0.15, 8);
+  const tipGeo = new ConeGeometry(0.06, 0.15, 12);
+  const hitGeo = new SphereGeometry(0.22, 8, 6);
+  const hitMat = new MeshBasicMaterial({ visible: false });
+  let tipHits: Mesh[] = [];
+  const setFans = (fans: readonly Fan[], selectedId: string | null) => {
+    for (const c of [...fanGroup.children]) fanGroup.remove(c);
+    tipHits = [];
+    for (const f of fans) {
+      const color = f.id === selectedId ? FAN_SELECTED : FAN_COLOR;
+      const mat = new MeshLambertMaterial({ color, transparent: true, opacity: 1 });
+      const d = new Vector3(f.dir[0], f.dir[2], f.dir[1]).normalize(); // plan dir -> world
+      const q = new Quaternion().setFromUnitVectors(Y_AXIS, d);
+      const hub = worldVec(...f.pos);
+      const diameter = f.diameter ?? (f.kind === 'ceiling' ? 1.2 : 0.4);
+      const disc = new Mesh(discGeo, mat);
+      disc.scale.set(diameter, 1, diameter);
+      disc.quaternion.copy(q);
+      disc.position.copy(hub);
+      const shaft = new Mesh(shaftGeo, mat);
+      shaft.quaternion.copy(q);
+      shaft.position.copy(hub).addScaledVector(d, (ARROW_LEN - 0.15) / 2 + 0.02);
+      const tipPos = hub.clone().addScaledVector(d, ARROW_LEN - 0.075);
+      const tip = new Mesh(tipGeo, mat);
+      tip.quaternion.copy(q);
+      tip.position.copy(tipPos);
+      fanGroup.add(disc, shaft, tip);
+      if (f.kind === 'standing') {
+        const hit = new Mesh(hitGeo, hitMat);
+        hit.position.copy(tipPos);
+        hit.userData.fanId = f.id;
+        fanGroup.add(hit);
+        tipHits.push(hit);
+      }
+    }
+    fanGroup.updateMatrixWorld(true);
+  };
+
   return {
-    renderer, device: dev, scene, camera, controls, setView, setOpeningVisual,
+    renderer, device: dev, setFans,
+    pickFanTip(ev) {
+      aim(ev);
+      const h = raycaster.intersectObjects(tipHits, false)[0];
+      return h ? (h.object.userData.fanId as string) : null;
+    },
+    scene, camera, controls, setView, setOpeningVisual,
     pickOpening(ev) {
       aim(ev);
       const h = raycaster.intersectObject(openings, false)[0];

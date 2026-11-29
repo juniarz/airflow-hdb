@@ -1,6 +1,8 @@
 import raw from './plan/floorplan.json';
 import { validateFloorplan } from './plan/schema';
-import { setOpening, voxelize, type Grid } from './plan/voxelize';
+import { idx, setOpening, voxelize, type Grid } from './plan/voxelize';
+import { Vector3 } from 'three/webgpu';
+import { planToWorld } from './render/coords';
 import { assignWindBoundaries, windVectorPlan } from './sim/boundaries';
 import { LbmSolver } from './sim/lbm';
 import {
@@ -14,6 +16,8 @@ import { GpuPacer, StepClock } from './loop';
 import { createLabels } from './render/labels';
 import { createParticles } from './render/particles';
 import { createGlyphs } from './render/glyphs';
+import { fanToGpu, makeFan, type FanKind } from './sim/fans';
+import { canPlaceFan, canPlaceWindowFan, dirToYawTilt, newFanId, showToast, yawToDir } from './ui/fans';
 import { createPanel, type SmokeMode } from './ui/panel';
 import { defaultScenario, type Scenario } from './ui/scenario';
 import './ui/panel.css';
@@ -108,7 +112,9 @@ async function main(): Promise<void> {
   const glyphs = createGlyphs(view.scene, g);
   let lastSlice: { data: Float32Array; z: number } | null = null;
 
-  // Scenario: wind, openings (fans arrive in Task 12). applyScenario diffs against the previous one.
+  // Scenario: wind, openings, fans. applyScenario diffs against the previous one.
+  let selectedFan: string | null = null;
+  let appliedFans: Scenario['fans'] | null = null;
   const visualOpen = new Map<string, boolean>(plan.openings.map((o) => [o.id, o.initiallyOpen]));
   const applyScenario = (next: Scenario, prev: Scenario | null, forceWind = false): void => {
     plan.openings.forEach((op, o) => {
@@ -119,6 +125,12 @@ async function main(): Promise<void> {
       view.setOpeningVisual(o, want);
       visualOpen.set(op.id, want);
     });
+    if (next.fans !== appliedFans) {
+      appliedFans = next.fans;
+      solver.setFans(next.fans.map((f) => fanToGpu(f, g)));
+      if (selectedFan !== null && !next.fans.some((f) => f.id === selectedFan)) selectedFan = null;
+      view.setFans(next.fans, selectedFan);
+    }
     const dirChanged = !prev || prev.windFromDeg !== next.windFromDeg;
     const dir = windVectorPlan(next.windFromDeg, plan.northAngleDeg);
     if (dirChanged) {
@@ -182,12 +194,45 @@ async function main(): Promise<void> {
       glyphs.setVisible(on);
       if (on && lastSlice) glyphs.update(lastSlice.data, lastSlice.z, units.uScale);
     },
+    onPlaceMode: (kind) => setPlacing(kind),
+    onAddWindowFan: (openingId) => {
+      const r = canPlaceWindowFan(openingId, plan, scenario.open, scenario.fans);
+      if (!r.ok) { showToast(r.reason); return; }
+      const fan = { ...makeFan('window', [0, 0], plan, openingId), id: newFanId(scenario.fans) };
+      setScenario({ ...scenario, fans: [...scenario.fans, fan] });
+      selectFan(fan.id);
+    },
+    onSelectFan: (id) => selectFan(id),
   });
+  const selectFan = (id: string | null): void => {
+    selectedFan = id;
+    panel.setSelectedFan(id);
+    view.setFans(scenario.fans, id);
+  };
+  let placing: Exclude<FanKind, 'window'> | null = null;
+  const setPlacing = (kind: Exclude<FanKind, 'window'> | null): void => {
+    placing = kind;
+    panel.setPlacing(kind);
+    canvas.style.cursor = kind ? 'crosshair' : '';
+  };
+  window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && placing) setPlacing(null); });
   if (import.meta.env.DEV) {
     (window as unknown as { __app: unknown }).__app = {
       getScenario: () => scenario,
       applyScenario: (s: Scenario) => setScenario(s),
       isOpeningVisualOpen: (id: string) => visualOpen.get(id),
+      /** Client (CSS px) coordinates of a plan point (x, y, height), for driving real clicks. */
+      planToClient: (x: number, y: number, z = 0) => {
+        const r = canvas.getBoundingClientRect();
+        const v = new Vector3(...planToWorld([x, y, z])).project(view.camera);
+        return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+      },
+      /** Speed (m/s) in the cell containing plan point (x, y, height). */
+      speedAt: async (x: number, y: number, z: number) => {
+        const i = Math.floor((x + g.margin) / g.dx), j = Math.floor((y + g.margin) / g.dx), k = Math.floor(z / g.dx) + 1;
+        const c = await solver.readCells(new Uint32Array([idx(g, i, j, k)]));
+        return Math.hypot(c[0], c[1], c[2]) * units.uScale;
+      },
     };
     (window as unknown as { __debug: unknown }).__debug = {
       particleStats: () => particles.stats(),
@@ -195,13 +240,51 @@ async function main(): Promise<void> {
     };
   }
 
-  // Click an opening in 3D to toggle it (a drag is an orbit, not a click).
+  // Pointer handling on the canvas: aim-drag a standing fan's arrow tip, place a fan, or toggle an opening.
+  // A drag past 5 px is an orbit, not a click. The aim drag disables OrbitControls and re-enables it on release.
   let down: { x: number; y: number } | null = null;
+  let aiming: string | null = null;
+  const aimTo = (ev: PointerEvent): void => {
+    const fan = scenario.fans.find((f) => f.id === aiming);
+    const at = view.pickFloor(ev);
+    if (!fan || !at) return;
+    const yaw = (Math.atan2(at[1] - fan.pos[1], at[0] - fan.pos[0]) * 180) / Math.PI;
+    setScenario({ ...scenario, fans: scenario.fans.map((f) => (f.id === fan.id ? { ...f, dir: yawToDir(yaw, dirToYawTilt(f.dir).tilt) } : f)) });
+  };
+  // Capture on the parent so this runs before OrbitControls' own pointerdown on the canvas.
+  canvas.parentElement?.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || placing) return;
+    const id = view.pickFanTip(ev);
+    if (id === null) return;
+    aiming = id;
+    view.controls.enabled = false;
+    ev.stopPropagation();
+    selectFan(id);
+  }, true);
+  window.addEventListener('pointermove', (ev) => { if (aiming) aimTo(ev); });
+  const endAim = (): void => {
+    if (!aiming) return;
+    aiming = null;
+    view.controls.enabled = true;
+  };
+  window.addEventListener('pointerup', endAim);
+  window.addEventListener('pointercancel', endAim);
   canvas.addEventListener('pointerdown', (ev) => { down = { x: ev.clientX, y: ev.clientY }; });
   canvas.addEventListener('pointerup', (ev) => {
     const d = down;
     down = null;
     if (!d || ev.button !== 0 || Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 5) return;
+    if (placing) {
+      const at = view.pickFloor(ev);
+      if (!at) return;
+      const r = canPlaceFan(placing, at, plan, g, scenario.fans.length);
+      if (!r.ok) { showToast(r.reason); return; }
+      const fan = { ...makeFan(placing, at, plan), id: newFanId(scenario.fans) };
+      setPlacing(null);
+      setScenario({ ...scenario, fans: [...scenario.fans, fan] });
+      selectFan(fan.id);
+      return;
+    }
     const o = view.pickOpening(ev);
     if (o === null) return;
     const id = plan.openings[o].id;

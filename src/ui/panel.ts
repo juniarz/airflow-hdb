@@ -5,6 +5,8 @@ import { createCompass } from './compass';
 import { createOpeningsList } from './openings';
 import { createSimControls } from './simControls';
 import { createStatsTable } from './statsTable';
+import { createFansPanel, type FansPanel } from './fansPanel';
+import type { FanKind } from '../sim/fans';
 import { WIND_PRESETS, openingPreset, windPreset, type Scenario, type WindPresetName } from './scenario';
 
 export interface PanelHandlers {
@@ -17,6 +19,11 @@ export interface PanelHandlers {
   /** Smoke mode; `opening` is an index into plan.openings (used when mode is 'opening'). */
   onSmoke(mode: SmokeMode, opening: number): void;
   onArrows(on: boolean): void;
+  /** Enter (kind) or leave (null) floor-placement mode for a standing or ceiling fan. */
+  onPlaceMode(kind: Exclude<FanKind, 'window'> | null): void;
+  onAddWindowFan(openingId: string): void;
+  /** A fan row was selected (or deselected with null). */
+  onSelectFan(id: string | null): void;
 }
 
 export type SmokeMode = 'off' | 'everywhere' | 'opening';
@@ -26,6 +33,8 @@ export interface Panel {
   setStats(stats: RoomStat[]): void;
   /** Short note under the smoke controls ('' clears it). */
   setSmokeNote(text: string): void;
+  setPlacing: FansPanel['setPlacing'];
+  setSelectedFan: FansPanel['setSelected'];
 }
 
 export const SLICE_PRESETS = [0.5, 1.1, 1.6] as const;
@@ -104,7 +113,11 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
   const stats = createStatsTable(plan);
   const sim = createSimControls({ play: on.onPlay, speed: on.onSimSpeed, reset: on.onReset });
 
-  root.append(section('Simulation', sim.el), wind, openings, slice, smoke, arrowSec, section('Rooms (1.1 m)', stats.el));
+  const fans = createFansPanel(plan, initial, {
+    onScenario: emit, onPlaceMode: on.onPlaceMode, onAddWindowFan: on.onAddWindowFan, onSelect: on.onSelectFan,
+  });
+
+  root.append(section('Simulation', sim.el), wind, openings, fans.el, slice, smoke, arrowSec, section('Rooms (1.1 m)', stats.el));
 
   const panel: Panel = {
     sync(s) {
@@ -114,9 +127,12 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
       slider.value = String(s.windSpeed);
       speedText.textContent = s.windSpeed.toFixed(1);
       list.sync(s.open);
+      fans.sync(s);
     },
     setStats: (st) => stats.update(st),
     setSmokeNote: (text) => { smokeNote.textContent = text; },
+    setPlacing: (k) => fans.setPlacing(k),
+    setSelectedFan: (id) => fans.setSelected(id),
   };
   panel.sync(initial);
   return panel;

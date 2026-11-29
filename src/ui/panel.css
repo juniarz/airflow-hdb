@@ -21,3 +21,10 @@
 #stats .rate-breezy { color: #0f8a76; font-weight: 600; }
 #panel .note { font-size: 12px; color: #b7791f; min-height: 0; }
 #panel .note:empty { display: none; }
+#fan-list { max-height: 220px; overflow-y: auto; }
+.fan-row { border: 1px solid #e1e5eb; border-radius: 4px; padding: 4px 6px; margin-bottom: 4px; background: #fff; cursor: pointer; font-size: 12px; }
+.fan-row.selected { border-color: #f59e0b; background: #fff7e6; }
+.fan-row .row { margin-bottom: 2px; }
+#panel .fan-row input[type=range] { width: 100px; }
+#toasts { position: fixed; left: 50%; top: 56px; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.toast { padding: 6px 12px; border-radius: 6px; background: #1f2430; color: #fff; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
