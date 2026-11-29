@@ -86,6 +86,56 @@ A new "Performance" panel section.
 - **Persistence.** Settings are stored in the URL hash as `p=`, then loaded and validated like the scenario.
 - **Low preset at 20 cm.** Thin walls must still exist. The final-review voxel fix guarantees at least one layer.
 
+## 5. Furniture blocks
+
+The user can add solid boxes that represent furniture. Air flows around them, and around underneath raised blocks.
+
+- **Data.** `Scenario.furniture: Block[]`, at most 40 blocks.
+  ```ts
+  interface Block {
+    id: string;
+    preset?: string;
+    x: number; y: number;      // plan metres, centre
+    length: number;            // along the rotated local x
+    width: number;             // along the rotated local y
+    height: number;
+    bottom: number;            // 0 = on the floor
+    rotationDeg: number;       // 0–360
+  }
+  ```
+- **Limits.** Length and width are 0.05–5 m. Height is 0.02–2.6 m. bottom + height must be ≤ 2.6 m. The centre must be inside the flat (a room polygon).
+- **Voxelisation.**
+  - A cell is a furniture cell when its centre lies inside the rotated rectangle and its height is in [bottom, bottom + height).
+  - Blocks thinner than one cell in any dimension still get one cell layer, using the same thin-wall rule.
+  - Furniture only turns FLUID indoor cells (roomId ≠ 0) into SOLID. It never changes walls, outdoor cells or boundary cells.
+  - A block over an open doorway does block it.
+  - Final cell types come from one composition: base geometry, then opening states, then furniture. Toggling an opening or a block re-composes and uploads only the cells that changed (`setCellTypes`), without a rebuild.
+- **Presets.** Each preset adds a block with these defaults, which the user can then edit:
+
+  | Preset | L × W × H (m) | Bottom (m) |
+  |---|---|---|
+  | Bed (queen) | 2.0 × 1.5 × 0.5 | 0 |
+  | Single bed | 2.0 × 0.9 × 0.5 | 0 |
+  | Wardrobe | 1.8 × 0.6 × 2.1 | 0 |
+  | Sofa | 2.0 × 0.9 × 0.85 | 0 |
+  | Dining table (top) | 1.4 × 0.8 × 0.05 | 0.70 |
+  | Desk (top) | 1.2 × 0.6 × 0.05 | 0.70 |
+  | Fridge | 0.7 × 0.7 × 1.8 | 0 |
+  | Cabinet / TV console | 1.6 × 0.45 × 0.5 | 0 |
+  | Wall cabinet | 1.2 × 0.35 × 0.7 | 1.5 |
+  | Custom box | 1.0 × 0.5 × 1.0 | 0 |
+
+- **UI.** A "Furniture" panel section:
+  - A preset select and an "Add" button, then click the floor to place the block.
+  - A list row per block with numeric inputs for x, y, length, width, height, bottom and rotation, plus Delete.
+  - In the 3D view:
+    - Blocks are drawn as semi-transparent wood-coloured boxes.
+    - Dragging a block on the floor moves it.
+    - A rotate handle turns it, snapping to 15° (hold Shift for free rotation).
+    - The selected block is highlighted.
+- **Persistence.** Blocks are saved in the URL scenario and validated on decode, like fans: invalid blocks are dropped.
+- **Everything else.** Particles, the tracer, stats and fan placement treat furniture cells as SOLID automatically. The 2D solver rasterises furniture at its height.
+
 ## Testing additions
 
 - **Floorplan:** the removed windows have no cells; every panel has cells at every resolution; panel widths sum to the parent width.

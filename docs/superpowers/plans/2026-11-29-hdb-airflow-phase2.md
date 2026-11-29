@@ -38,6 +38,8 @@
   - Never use `pkill` or `killall`.
   - Use explicit `git add` paths.
 
+- **Testing cadence (user request):** during each task run only vitest, tsc and the new or changed GPU/e2e tests (`-g`). The full `test:gpu` and `test:e2e` suites run once, after all tasks are complete, before the final review.
+
 ## Review Focus
 
 1. **Old URLs** with removed or unsplit window ids must load without crashing, falling back to defaults. Owner: Task 15.
@@ -232,3 +234,48 @@ Steps:
   - Switch back to 3D: the scene is restored.
 - [ ] **Step 2. Implement.**
 - [ ] **Step 3. Verify and commit** with the message "Add 2D mode".
+
+### Task 21: Furniture blocks (execute after Task 18, before Task 19)
+
+**Files:** `src/plan/furniture.ts` (new: Block type, presets, rasterise), `src/plan/compose.ts` (new: compose cell types from base + openings + furniture), `src/app.ts`, `src/ui/furniturePanel.ts` (new), `src/ui/scenario.ts` (encode/decode), `src/render/scene.ts` (block meshes, drag/rotate handles), `tests/unit/furniture.test.ts`, `tests/e2e/furniture.spec.ts`
+
+**Interfaces:**
+- Produces:
+  ```ts
+  interface Block {
+    id: string;
+    preset?: string;
+    x: number; y: number;
+    length: number; width: number; height: number;
+    bottom: number;
+    rotationDeg: number;
+  }
+  ```
+- Produces: `FURNITURE_PRESETS` (values in spec §5).
+- Produces: `furnitureCells(g: Grid, b: Block): Uint32Array`, for indoor non-wall cells only, using the thin-layer rule.
+- Produces: `composeCellTypes(g, plan, open: Record<string, boolean>, blocks: Block[]): Uint8Array`. Used by app.ts in place of per-opening `setOpening` diffing:
+  1. compute the composed types;
+  2. diff them against the current `g.cellType`;
+  3. upload only the changed cells via `setCellTypes`.
+- `voxelize` keeps returning base geometry. Store a `baseCellType` copy in Grid, or compute it once, so compose can restore cells under deleted furniture.
+- Produces: `canPlaceBlock(b, plan)`, true when the centre is in a room polygon and the sizes are within the limits.
+- Produces: `Scenario.furniture: Block[]`, at most 40. Decode drops invalid blocks.
+
+- [ ] **Step 1. Write failing tests.**
+  - Unit:
+    - a block's cells are SOLID with the right count for an axis-aligned 1 × 0.5 × 1 box at dx 0.1 (±1 layer);
+    - rotation 90° swaps the footprint;
+    - a raised table keeps the cells below its bottom FLUID;
+    - a thin 0.05 m top still gets one layer at dx 0.125;
+    - a block never changes a wall or outdoor cell;
+    - deleting a block restores the cells exactly;
+    - composition with a closed door under a block is still SOLID after the door opens;
+    - decode drops oversize, out-of-flat and NaN blocks;
+    - the URL round trip keeps blocks.
+  - e2e:
+    - add a Bed preset in main_bed and see it in the list;
+    - edit its height and see the mesh update and the solver cells change (dev hook `isCellSolid(planXYZ)`);
+    - drag-move it and see x/y change;
+    - reload and see the block restored.
+- [ ] **Step 2. Implement** the furniture data, compose, the panel, and the meshes with drag and rotate handles. Reuse the fan aim-drag pattern: capture phase, and disable OrbitControls while dragging.
+- [ ] **Step 3. Verify** with vitest, tsc and the new e2e test only. Commit with the message "Add furniture blocks".
