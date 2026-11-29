@@ -81,3 +81,17 @@ describe('window fan In/Out toggle', () => {
     expect(windowFanBlowsIn(back.fans[0], plan)).toBe(false);
   });
 });
+
+describe('aircon', () => {
+  test('placeable near a main_bed wall; an aircon survives the URL round trip', () => {
+    // main_bed's east wall I-MB-B2 is the line x = 3.187 (thickness 0.11); 0.3 m west of it
+    const at: [number, number] = [2.9, 2.0];
+    expect(canPlaceFan('aircon', at, plan, g)).toEqual({ ok: true });
+    const fan = { ...makeFan('aircon', at, plan), id: 'f1', level: 1 as const };
+    expect(fan.dir[0]).toBeLessThan(0);
+    const s = { ...defaultScenario(plan), fans: [fan] };
+    const back = decodeScenario(encodeScenario(s), plan);
+    expect(back).toEqual(s);
+  });
+});
+

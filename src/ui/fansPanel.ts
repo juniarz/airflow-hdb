@@ -20,9 +20,14 @@ export interface FansPanel {
   setSelected(id: string | null): void;
 }
 
-const KIND_LABEL: Record<FanKind, string> = { standing: 'Standing', ceiling: 'Ceiling', window: 'Window' };
+const KIND_LABEL: Record<FanKind, string> = { standing: 'Standing', ceiling: 'Ceiling', window: 'Window', aircon: 'Aircon' };
+const AIRCON_LEVEL = ['Off', 'Low', 'Med', 'High'] as const;
+const levelLabel = (kind: FanKind, l: number): string => (kind === 'aircon' ? AIRCON_LEVEL[l] : `Speed ${l}`);
 
-/** "Fans" panel section: add (type, window opening), and one row per fan with level, tilt and delete. */
+/**
+ * "Fans" panel section: add (type, window opening), and one row per fan with level, tilt (standing),
+ * In/Out (window) and delete. Aircon levels read Off/Low/Med/High.
+ */
 export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPanelHandlers): FansPanel {
   let cur = initial;
   let selected: string | null = null;
@@ -31,7 +36,7 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
   const patch = (id: string, change: Partial<Fan>) => emit(cur.fans.map((f) => (f.id === id ? { ...f, ...change } : f)));
 
   const kindSel = h('select', { id: 'fan-kind' });
-  for (const k of ['standing', 'ceiling', 'window'] as const) kindSel.append(h('option', { value: k, text: KIND_LABEL[k] }));
+  for (const k of ['standing', 'ceiling', 'window', 'aircon'] as const) kindSel.append(h('option', { value: k, text: KIND_LABEL[k] }));
   const openingSel = h('select', { id: 'fan-opening' });
   for (const o of plan.openings.filter((x) => x.kind === 'window')) openingSel.append(h('option', { value: o.id, text: o.id }));
   openingSel.hidden = true;
@@ -42,7 +47,9 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
   const refreshAdd = () => {
     addBtn.textContent = placing ? 'Cancel' : kindSel.value === 'window' ? 'Add fan' : 'Add fan, then click the floor';
     addBtn.classList.toggle('on', placing !== null);
-    hint.textContent = placing ? `Click the floor to place a ${placing} fan.` : '';
+    hint.textContent = !placing ? ''
+      : placing === 'aircon' ? 'Click the floor next to a wall inside a room to place an aircon.'
+      : `Click the floor to place a ${placing} fan.`;
   };
   kindSel.addEventListener('change', () => {
     openingSel.hidden = kindSel.value !== 'window';
@@ -52,7 +59,7 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
   addBtn.addEventListener('click', () => {
     if (placing) { on.onPlaceMode(null); return; }
     if (kindSel.value === 'window') on.onAddWindowFan(openingSel.value);
-    else on.onPlaceMode(kindSel.value as 'standing' | 'ceiling');
+    else on.onPlaceMode(kindSel.value as Exclude<FanKind, 'window'>);
   });
 
   type Row = { el: HTMLElement; level: HTMLSelectElement; tilt: HTMLInputElement | null; tiltVal: HTMLElement | null; dirBtn: HTMLButtonElement | null };
@@ -61,7 +68,7 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
 
   const buildRow = (f: Fan): Row => {
     const level = h('select', { className: 'fan-level' });
-    for (let l = 0; l <= 3; l++) level.append(h('option', { value: l, text: `Speed ${l}` }));
+    for (let l = 0; l <= 3; l++) level.append(h('option', { value: l, text: levelLabel(f.kind, l) }));
     level.addEventListener('change', () => patch(f.id, { level: Number(level.value) as Fan['level'] }));
     level.addEventListener('click', (ev) => ev.stopPropagation());
     const del = h('button', { className: 'fan-del', text: 'Delete' });

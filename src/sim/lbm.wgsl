@@ -33,7 +33,9 @@ const NONE: u32 = 0xffffffffu;
 @group(0) @binding(4) var<storage, read_write> fieldNext: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> sponge: array<f32>; // per-cell sigma, 0 outside the sponge
 
-// Fans (actuator discs), cell units. disc[2k] = (center.xyz, radius), disc[2k+1] = (normal.xyz, force).
+// Fans (actuator discs and rectangles), cell units; layout in src/sim/fans.ts (FANS_BYTES, packFans):
+// disc[3k] = (center.xyz, radius | halfHeight), disc[3k+1] = (normal.xyz, force),
+// disc[3k+2] = (tangent.xyz, halfWidth). halfWidth > 0 selects the rectangle, else the disc.
 const MAX_FANS: u32 = 16u;
 const FAN_U_CAP: f32 = 0.15; // no fan force where the pre-force lattice |u| exceeds this
 struct Fans {
@@ -41,26 +43,32 @@ struct Fans {
   pad0: u32,
   pad1: u32,
   pad2: u32,
-  disc: array<vec4<f32>, 32>,
+  disc: array<vec4<f32>, 48>,
 };
 @group(0) @binding(9) var<uniform> FAN: Fans;
 
-// Fan force density at cell (x,y,z), given its pre-force velocity u0. A cell is in a disc when it lies
-// within `radius` of the axis and in [-0.5, 0.5) cells of the disc plane (half-open, so an axis-aligned
-// disc is exactly one cell thick wherever its centre sits).
+// Fan force density at cell (x,y,z), given its pre-force velocity u0. A cell is in a fan when it lies
+// in [-0.5, 0.5) cells of the fan plane (half-open, so an axis-aligned fan is exactly one cell thick
+// wherever its centre sits) and, for a disc, within `radius` of the axis; for a rectangle, with
+// r·tangent in [-halfWidth, halfWidth) and r·bitangent in [-halfHeight, halfHeight).
 fn fanForce(x: i32, y: i32, z: i32, u0: vec3<f32>) -> vec3<f32> {
   var acc = vec3<f32>(0.0);
   let count = min(FAN.count, MAX_FANS);
   if (count == 0u || dot(u0, u0) > FAN_U_CAP * FAN_U_CAP) { return acc; }
   let p = vec3<f32>(f32(x), f32(y), f32(z));
   for (var k = 0u; k < count; k++) {
-    let a = FAN.disc[2u * k];
-    let b = FAN.disc[2u * k + 1u];
+    let a = FAN.disc[3u * k];
+    let b = FAN.disc[3u * k + 1u];
+    let t = FAN.disc[3u * k + 2u];
     let d = p - a.xyz;
     let along = dot(d, b.xyz);
     if (along < -0.5 || along >= 0.5) { continue; }
     let r = d - along * b.xyz;
-    if (dot(r, r) > a.w * a.w) { continue; }
+    if (t.w > 0.0) {
+      let s = dot(r, t.xyz);
+      let q = dot(r, cross(b.xyz, t.xyz));
+      if (s < -t.w || s >= t.w || q < -a.w || q >= a.w) { continue; }
+    } else if (dot(r, r) > a.w * a.w) { continue; }
     acc += b.w * b.xyz;
   }
   return acc;

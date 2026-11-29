@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import type { Floorplan } from '../../src/plan/schema';
 import { cellCenter, voxelize } from '../../src/plan/voxelize';
-import { FAN_FORCE, fanToGpu, makeFan } from '../../src/sim/fans';
+import { AIRCON_FORCE, FAN_FORCE, FANS_BYTES, MAX_FANS, fanToGpu, makeFan, nearestWallFace, packFans, rectCellCount } from '../../src/sim/fans';
+import { canPlaceFan } from '../../src/ui/fans';
 
 // One 4 x 3 m room A above a wall along y = 0 (drawn +x). W1 sits in that wall, from outside into A;
 // a second room B above A (wall along y = 3) holds the internal opening D.
@@ -99,5 +100,112 @@ describe('fans', () => {
     expect(gpu.normal[0]).toBeCloseTo(0.6, 12);
     expect(gpu.normal[1]).toBeCloseTo(0.8, 12);
     expect(gpu.force).toBe(0);
+  });
+
+  test('aircon snaps to the nearest wall face within 0.5 m: hub 0.15 m off the face at 2.2 m, tilted 30 deg down', () => {
+    const c30 = Math.cos(Math.PI / 6);
+    // 0.4 m above S (thickness 0.2): face at y = 0.1, hub at y = 0.25
+    const a = makeFan('aircon', [2, 0.4], plan);
+    expect(a.kind).toBe('aircon');
+    expect(a.pos[0]).toBeCloseTo(2, 12);
+    expect(a.pos[1]).toBeCloseTo(0.25, 12);
+    expect(a.pos[2]).toBeCloseTo(2.2, 12);
+    expect(a.dir[0]).toBeCloseTo(0, 12);
+    expect(a.dir[1]).toBeCloseTo(c30, 12);
+    expect(a.dir[2]).toBeCloseTo(-0.5, 12);
+    expect(Math.hypot(...a.dir)).toBeCloseTo(1, 12);
+    expect(a.width).toBe(0.8);
+    expect(a.height).toBe(0.15);
+    expect(a.diameter).toBeUndefined();
+    // below M (y = 3, thickness 0.1): face at 2.95, hub at 2.8, blowing -y
+    const b = makeFan('aircon', [1.5, 2.7], plan);
+    expect(b.pos[1]).toBeCloseTo(2.8, 12);
+    expect(b.dir[1]).toBeCloseTo(-c30, 12);
+    expect(b.dir[2]).toBeCloseTo(-0.5, 12);
+    // the side follows `at`: just outside S, the hub goes outside
+    expect(makeFan('aircon', [2, -0.3], plan).pos[1]).toBeCloseTo(-0.25, 12);
+    // kept >= 0.4 m from the wall ends
+    expect(makeFan('aircon', [0.1, 0.3], plan).pos[0]).toBeCloseTo(0.4, 12);
+    expect(makeFan('aircon', [3.95, 0.3], plan).pos[0]).toBeCloseTo(3.6, 12);
+    // no wall face within 0.5 m
+    expect(nearestWallFace([2, 1.5], plan, 0.5)).toBeNull();
+    expect(() => makeFan('aircon', [2, 1.5], plan)).toThrow();
+    expect(nearestWallFace([2, 0.55], plan, 0.5)?.wall.id).toBe('S');
+  });
+
+  test('aircon fanToGpu: rectangle with a horizontal tangent along the wall, minimum half sizes', () => {
+    const a = { ...makeFan('aircon', [2, 0.4], plan), level: 3 as const };
+    const gpu = fanToGpu(a, g);
+    expect(gpu.halfWidth).toBeCloseTo(4, 9); // 0.4 m / 0.1
+    expect(gpu.halfHeight).toBeCloseTo(0.75, 9);
+    expect(gpu.force).toBeGreaterThan(0);
+    const t = gpu.tangent!;
+    expect(Math.abs(t[0])).toBeCloseTo(1, 12);
+    expect(t[1]).toBeCloseTo(0, 12);
+    expect(t[2]).toBe(0);
+    expect(t[0] * gpu.normal[0] + t[1] * gpu.normal[1] + t[2] * gpu.normal[2]).toBeCloseTo(0, 12);
+    // at dx 0.2 the 0.15 m outlet is under one cell: half height clamps to 0.75 cells (30° tilt)
+    const coarse = fanToGpu(a, voxelize(plan, 0.2));
+    expect(coarse.halfHeight).toBe(0.75);
+    expect(coarse.halfWidth).toBeCloseTo(2, 9);
+    // the GPU outlet centre stays >= 1.5 cells off the face (S face at y = 0.1): the hub itself at dx 0.1,
+    // moved to y = 0.4 at dx 0.2; height and along-wall position unchanged
+    expect(gpu.center[1]).toBeCloseTo((0.25 + g.margin) / 0.1 - 0.5, 9);
+    const g2 = voxelize(plan, 0.2);
+    const c2 = fanToGpu(a, g2).center;
+    expect(c2[1]).toBeCloseTo((0.4 + g2.margin) / 0.2 - 0.5, 9);
+    expect(c2[0]).toBeCloseTo((2 + g2.margin) / 0.2 - 0.5, 9);
+    expect(c2[2]).toBeCloseTo(2.2 / 0.2 + 0.5, 9);
+    // other kinds are discs (halfWidth absent or 0)
+    expect(fanToGpu(makeFan('standing', [1, 1], plan), g).halfWidth ?? 0).toBe(0);
+  });
+
+  test('aircon outlet always forces cells, with thrust (force x cells x dx²) = AIRCON_FORCE x 0.8 x 0.15 at any dx', () => {
+    for (const dx of [0.1, 0.125, 0.15, 0.2]) {
+      const gg = voxelize(plan, dx);
+      for (let s = 0; s < 40; s++) {
+        const at: [number, number] = [0.6 + s * 0.07, 0.3 + (s % 7) * 0.013]; // varied sub-cell offsets
+        for (const level of [1, 3] as const) {
+          const gpu = fanToGpu({ ...makeFan('aircon', at, plan), level }, gg);
+          const cells = rectCellCount(gpu);
+          expect(cells).toBeGreaterThanOrEqual(Math.round(0.8 / dx)); // >= one cell per tangent column
+          expect(gpu.force * cells * dx * dx).toBeCloseTo(AIRCON_FORCE[level] * 0.8 * 0.15, 12);
+        }
+      }
+    }
+    expect(fanToGpu({ ...makeFan('aircon', [2, 0.4], plan), level: 0 }, g).force).toBe(0);
+  });
+
+  test('AIRCON_FORCE levels', () => {
+    expect(AIRCON_FORCE[0]).toBe(0);
+    expect(AIRCON_FORCE.length).toBe(4);
+    expect(AIRCON_FORCE[1]).toBeLessThan(AIRCON_FORCE[2]);
+    expect(AIRCON_FORCE[2]).toBeLessThan(AIRCON_FORCE[3]);
+  });
+
+  test('canPlaceFan aircon: needs a wall face within 0.5 m and an indoor FLUID hub cell; count limit', () => {
+    expect(canPlaceFan('aircon', [2, 0.4], plan, g)).toEqual({ ok: true });
+    const far = canPlaceFan('aircon', [2, 1.5], plan, g);
+    expect(far.ok).toBe(false);
+    if (!far.ok) expect(far.reason).toMatch(/wall/i);
+    expect(canPlaceFan('aircon', [2, -0.3], plan, g).ok).toBe(false); // hub outside the flat
+    const many = canPlaceFan('aircon', [2, 0.4], plan, g, MAX_FANS);
+    expect(many.ok).toBe(false);
+  });
+
+  test('packFans: 16 x 3 vec4 after a 16-byte count header (784 B)', () => {
+    expect(FANS_BYTES).toBe(784);
+    const s = fanToGpu({ ...makeFan('standing', [1, 1], plan), level: 2 }, g);
+    const a = fanToGpu({ ...makeFan('aircon', [2, 0.4], plan), level: 1 }, g);
+    const buf = packFans([s, a]);
+    expect(buf.byteLength).toBe(784);
+    expect(new Uint32Array(buf, 0, 1)[0]).toBe(2);
+    const f = new Float32Array(buf, 16);
+    const near = (got: ArrayLike<number>, want: number[]) => want.forEach((v, n) => expect(got[n]).toBeCloseTo(v, 5));
+    // disc: (center, radius), (normal, force), (0, 0, 0, 0)
+    near(f.subarray(0, 12), [...s.center, s.radius, ...s.normal, s.force, 0, 0, 0, 0]);
+    // rectangle: (center, halfHeight), (normal, force), (tangent, halfWidth)
+    near(f.subarray(12, 24), [...a.center, a.halfHeight!, ...a.normal, a.force, ...a.tangent!, a.halfWidth!]);
+    expect(() => packFans(Array(MAX_FANS + 1).fill(s))).toThrow(RangeError);
   });
 });

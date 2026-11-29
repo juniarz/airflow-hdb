@@ -1,6 +1,6 @@
 import type { Floorplan } from '../plan/schema';
 import { pointInPolygon } from '../plan/geometry';
-import { MAX_FANS, makeFan, type Fan } from '../sim/fans';
+import { AIRCON, MAX_FANS, makeFan, type Fan } from '../sim/fans';
 import {
   DEFAULT_PERF, PARTICLES_MAX, PARTICLES_STEP, PERF_MARGINS, PERF_RES2D, PERF_RESOLUTIONS, type PerfSettings,
 } from '../config';
@@ -71,6 +71,7 @@ export function openingPreset(plan: Floorplan, s: Scenario, p: 'allOpen' | 'allC
 // plain text, below). s, a and b are each the URL-safe base64
 // (`+/` -> `-_`, no padding) of the UTF-8 bytes of compact JSON:
 //   { w: [windFromDeg, windSpeed], o: { <openingId>: boolean }, f: [ [id, kind, pos, dir, level, openingId?, diameter?] ] }
+// Aircon outlets are always 0.8 x 0.15 m, so width and height are not encoded (decode restores them).
 // Base64url never contains `&` or `=`, so the fields split safely.
 // ---------------------------------------------------------------------------------------------
 
@@ -104,7 +105,7 @@ const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFin
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const vec3 = (v: unknown): [number, number, number] | null =>
   Array.isArray(v) && v.length === 3 && v.every(isNum) ? [v[0], v[1], v[2]] : null;
-const KINDS: readonly string[] = ['standing', 'ceiling', 'window'];
+const KINDS: readonly string[] = ['standing', 'ceiling', 'window', 'aircon'];
 
 function decodeFans(raw: unknown, plan: Floorplan): Fan[] {
   if (!Array.isArray(raw)) return [];
@@ -134,7 +135,8 @@ function decodeFans(raw: unknown, plan: Floorplan): Fan[] {
       if (pos[2] < 0 || pos[2] > plan.ceiling) continue;
       if (!plan.rooms.some((room) => pointInPolygon([pos[0], pos[1]], room.polygon))) continue;
       fan = { id: '', kind: kind as Fan['kind'], pos, dir: unit, level: level as Fan['level'] };
-      if (isNum(diameter) && diameter > 0 && diameter <= 3) fan.diameter = diameter;
+      if (kind === 'aircon') { fan.width = AIRCON.width; fan.height = AIRCON.height; } // fixed outlet, not encoded
+      else if (isNum(diameter) && diameter > 0 && diameter <= 3) fan.diameter = diameter;
     }
     let fid = typeof id === 'string' && id !== '' && !used.has(id) ? id : '';
     if (!fid) {

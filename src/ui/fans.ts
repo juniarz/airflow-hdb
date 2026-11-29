@@ -1,25 +1,32 @@
 import type { Floorplan } from '../plan/schema';
 import { CellType, idx, type Grid } from '../plan/voxelize';
-import { MAX_FANS, makeFan, type Fan, type FanKind } from '../sim/fans';
+import { AIRCON, MAX_FANS, makeFan, nearestWallFace, type Fan, type FanKind } from '../sim/fans';
 
 export type PlaceResult = { ok: true } | { ok: false; reason: string };
 
 /** Hub height (m) of floor-placed fans. */
-const HUB_HEIGHT = { standing: 1.0, ceiling: 2.3 } as const;
+const HUB_HEIGHT = { standing: 1.0, ceiling: 2.3, aircon: AIRCON.hub } as const;
 export const hubHeight = (kind: Exclude<FanKind, 'window'>): number => HUB_HEIGHT[kind];
 
 const tooMany = (): PlaceResult => ({ ok: false, reason: `At most ${MAX_FANS} fans.` });
 
 /**
- * Whether a standing or ceiling fan may go at plan point `at`. OK only if the hub cell (the cell
+ * Whether a standing, ceiling or aircon fan may go at plan point `at`. OK only if the hub cell (the cell
  * containing (x, y, hub height)) is FLUID with roomId != 0, and `fanCount` (fans already in the
  * scenario) is below MAX_FANS. The count is a parameter so the limit is testable without a UI.
+ * Aircon: `at` must be within 0.5 m of a wall face, and the hub checked is the snapped one (makeFan).
  */
-export function canPlaceFan(kind: FanKind, at: [number, number], _plan: Floorplan, g: Grid, fanCount = 0): PlaceResult {
+export function canPlaceFan(kind: FanKind, at: [number, number], plan: Floorplan, g: Grid, fanCount = 0): PlaceResult {
   if (fanCount >= MAX_FANS) return tooMany();
   if (kind === 'window') return { ok: false, reason: 'Pick an opening for a window fan.' };
-  const i = Math.floor((at[0] + g.margin) / g.dx);
-  const j = Math.floor((at[1] + g.margin) / g.dx);
+  let hub: [number, number] = at;
+  if (kind === 'aircon') {
+    if (!nearestWallFace(at, plan, AIRCON.snap)) return { ok: false, reason: 'Click the floor next to a wall (within 0.5 m) for an aircon.' };
+    const p = makeFan('aircon', at, plan).pos;
+    hub = [p[0], p[1]];
+  }
+  const i = Math.floor((hub[0] + g.margin) / g.dx);
+  const j = Math.floor((hub[1] + g.margin) / g.dx);
   // cellCenter puts cell k at height (k - 0.5) dx, so cell k spans [(k - 1) dx, k dx)
   const k = Math.floor(hubHeight(kind) / g.dx) + 1;
   if (i < 0 || i >= g.nx || j < 0 || j >= g.ny || k < 0 || k >= g.nz) return { ok: false, reason: 'Place the fan inside the flat.' };

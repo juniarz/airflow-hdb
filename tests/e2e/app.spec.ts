@@ -199,6 +199,44 @@ test('placing a fan outside the flat shows a toast and adds nothing; dragging th
   expect(Math.abs(dir[2])).toBeLessThan(1e-6);
 });
 
+test('aircon: click the floor by a main_bed wall; row lists Low/Med/High; survives a reload through the URL', async ({ page }) => {
+  await ready(page);
+  await page.locator('#fan-kind').selectOption('aircon');
+  await page.locator('#fan-add').click();
+  await expect(page.locator('#fan-hint')).toContainText('wall');
+  // far from any wall: refused
+  const far = await client(page, 1.6, 2.4);
+  await page.mouse.click(far.x, far.y);
+  await expect(page.locator('.toast')).toContainText('wall');
+  expect(await page.evaluate(() => (window as any).__app.getScenario().fans)).toHaveLength(0);
+  // 0.29 m west of I-MB-B2 (x = 3.187, thickness 0.11), inside main_bed
+  const at = await client(page, 2.9, 2.0);
+  await page.mouse.click(at.x, at.y);
+  const row = page.locator('#fan-list .fan-row');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('Aircon');
+  await expect(row.locator('.fan-tilt')).toHaveCount(0);
+  await expect(row.locator('.fan-dir')).toHaveCount(0);
+  expect(await row.locator('.fan-level option').allTextContents()).toEqual(['Off', 'Low', 'Med', 'High']);
+  await row.locator('.fan-level').selectOption({ label: 'High' });
+  const fans = await page.evaluate(() => (window as any).__app.getScenario().fans);
+  expect(fans).toHaveLength(1);
+  expect(fans[0]).toMatchObject({ kind: 'aircon', level: 3, width: 0.8, height: 0.15 });
+  expect(fans[0].pos[0]).toBeCloseTo(3.187 - 0.055 - 0.15, 6);
+  expect(fans[0].pos[2]).toBeCloseTo(2.2, 9);
+  expect(fans[0].dir[0]).toBeCloseTo(-Math.cos(Math.PI / 6), 9);
+  expect(fans[0].dir[2]).toBeCloseTo(-0.5, 9);
+  await page.waitForTimeout(600); // the hash is written 300 ms after the last change
+  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/^#s=/);
+  await page.reload();
+  await expect
+    .poll(async () => parseFloat((await page.locator('#mlups').textContent()) ?? '') || 0, { timeout: 20_000 })
+    .toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as any).__app.getScenario().fans)).toEqual(fans);
+  await expect(page.locator('#fan-list .fan-row')).toContainText('Aircon');
+  await expect(page.locator('#fan-list .fan-level')).toHaveValue('3');
+});
+
 test('reloading the page restores a toggled window and wind preset', async ({ page }) => {
   await ready(page);
   await page.locator('#preset-ne').click();

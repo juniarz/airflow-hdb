@@ -24,7 +24,7 @@ export interface SceneHandles {
   pickOpening(ev: PointerEvent): number | null;
   /** Plan metres [x, y] where the pointer ray meets the floor (height 0), or null. */
   pickFloor(ev: PointerEvent): [number, number] | null;
-  /** Rebuilds the fan meshes (a disc and a direction arrow each); the selected fan is highlighted. */
+  /** Rebuilds the fan meshes (a disc, or an aircon's white box, and a direction arrow each); the selected fan is highlighted. */
   setFans(fans: readonly Fan[], selectedId: string | null): void;
   /** Id of the standing fan whose arrow tip is under the pointer, or null. */
   pickFanTip(ev: PointerEvent): string | null;
@@ -43,6 +43,11 @@ const OPEN = new Color(0x22c55e);
 const CLOSED = new Color(0xef4444);
 const FAN_COLOR = new Color(0x1d4ed8);
 const FAN_SELECTED = new Color(0xf59e0b);
+const AIRCON_COLOR = new Color(0xf8fafc);
+/** Aircon indoor unit box (m): width along the wall, height, depth off the wall; its arrow is this much shorter. */
+const AIRCON_BOX = { w: 0.8, h: 0.25, d: 0.2 } as const;
+const AIRCON_ARROW = 0.6;
+const Z_AXIS = new Vector3(0, 0, 1);
 /** Length (m) of the direction arrow beyond the hub. */
 const ARROW_LEN = 0.7;
 const Y_AXIS = new Vector3(0, 1, 0);
@@ -228,10 +233,12 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
   const shaftGeo = new CylinderGeometry(0.02, 0.02, ARROW_LEN - 0.15, 8);
   const tipGeo = new ConeGeometry(0.06, 0.15, 12);
   const hitGeo = new SphereGeometry(0.22, 8, 6);
+  const boxGeo = new BoxGeometry(1, 1, 1);
   const hitMat = new MeshBasicMaterial({ visible: false });
   // Shared by every fan mesh and never recreated, so rebuilding while aiming allocates no materials.
   const fanMat = new MeshLambertMaterial({ color: FAN_COLOR, transparent: true, opacity: 1 });
   const fanSelectedMat = new MeshLambertMaterial({ color: FAN_SELECTED, transparent: true, opacity: 1 });
+  const airconMat = new MeshLambertMaterial({ color: AIRCON_COLOR, transparent: true, opacity: 1 });
   let tipHits: Mesh[] = [];
   const setFans = (fans: readonly Fan[], selectedId: string | null) => {
     for (const c of [...fanGroup.children]) fanGroup.remove(c);
@@ -241,6 +248,24 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
       const d = new Vector3(f.dir[0], f.dir[2], f.dir[1]).normalize(); // plan dir -> world
       const q = new Quaternion().setFromUnitVectors(Y_AXIS, d);
       const hub = worldVec(...f.pos);
+      if (f.kind === 'aircon') {
+        // White box with its back on the wall face (the hub is 0.15 m off the face), plus a short arrow.
+        const nh = new Vector3(d.x, 0, d.z).normalize();
+        const box = new Mesh(boxGeo, f.id === selectedId ? fanSelectedMat : airconMat);
+        box.scale.set(AIRCON_BOX.w, AIRCON_BOX.h, AIRCON_BOX.d);
+        box.quaternion.setFromUnitVectors(Z_AXIS, nh);
+        box.position.copy(hub).addScaledVector(nh, AIRCON_BOX.d / 2 - 0.15);
+        const len = (ARROW_LEN - 0.15) * AIRCON_ARROW;
+        const shaft = new Mesh(shaftGeo, mat);
+        shaft.scale.set(1, AIRCON_ARROW, 1);
+        shaft.quaternion.copy(q);
+        shaft.position.copy(hub).addScaledVector(d, len / 2 + 0.02);
+        const tip = new Mesh(tipGeo, mat);
+        tip.quaternion.copy(q);
+        tip.position.copy(hub).addScaledVector(d, len + 0.02 + 0.075);
+        fanGroup.add(box, shaft, tip);
+        continue;
+      }
       const diameter = f.diameter ?? (f.kind === 'ceiling' ? 1.2 : 0.4);
       const disc = new Mesh(discGeo, mat);
       disc.scale.set(diameter, 1, diameter);

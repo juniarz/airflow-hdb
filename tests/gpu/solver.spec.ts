@@ -101,6 +101,21 @@ test('fanJet: standing fan in still air, 10 s; speed 0.5 m ahead: L1 in [0.8,2.0
   expect(r.level3Ms).toBeLessThanOrEqual(4.5);
 });
 
+test('airconJet: main_bed aircon in still air, dx 0.1, 10 s per level; 3x3 mean 0.5 m along dir: L [0.8,2.2], M [1.5,3.5], H [2.5,4.5] m/s', async ({ page }) => {
+  test.setTimeout(400_000);
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.airconJet({ seconds: 10, ahead: 0.5 }));
+  console.log('airconJet', JSON.stringify(r));
+  expect(r.patchFluid).toBe(true);
+  expect(r.nonFinite).toBe(0);
+  expect(r.level1Ms).toBeGreaterThanOrEqual(0.8);
+  expect(r.level1Ms).toBeLessThanOrEqual(2.2);
+  expect(r.level2Ms).toBeGreaterThanOrEqual(1.5);
+  expect(r.level2Ms).toBeLessThanOrEqual(3.5);
+  expect(r.level3Ms).toBeGreaterThanOrEqual(2.5);
+  expect(r.level3Ms).toBeLessThanOrEqual(4.5);
+});
+
 test('fanInWall: fan disc overlapping a wall, 2000 steps: finite, SOLID cells unchanged in field', async ({ page }) => {
   await open(page);
   const r = await page.evaluate(() => gpuTests.fanInWall({ steps: 2000 }));

@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import type { Grid } from '../plan/voxelize';
 import { wgslConstants } from './d3q19';
-import { MAX_FANS, type FanGpu } from './fans';
+import { FANS_BYTES, packFans, type FanGpu } from './fans';
 import type { Units } from './units';
 import lbmSource from './lbm.wgsl?raw';
 
@@ -64,8 +64,6 @@ const MAX_GROUPS = 65535;
 const PARAMS_BYTES = 64;
 const WIND_OFFSET = 48;
 const RAMP_CHUNK = 10; // steps per submit while the wind is ramping
-/** Fan uniform (binding 9): count + 3 pad u32, then MAX_FANS x 2 vec4 (center.xyz, radius), (normal.xyz, force). */
-const FANS_BYTES = 16 + MAX_FANS * 32;
 
 export class LbmSolver {
   readonly grid: Grid;
@@ -270,15 +268,7 @@ export class LbmSolver {
    * Fans persist across reset(). The kernel forces FLUID cells only.
    */
   setFans(fans: FanGpu[]): void {
-    if (fans.length > MAX_FANS) throw new RangeError(`setFans: ${fans.length} fans, at most ${MAX_FANS}`);
-    const buf = new ArrayBuffer(FANS_BYTES);
-    new Uint32Array(buf, 0, 1)[0] = fans.length;
-    const f = new Float32Array(buf, 16);
-    fans.forEach((fan, k) => {
-      const o = 8 * k;
-      f.set([fan.center[0], fan.center[1], fan.center[2], fan.radius, fan.normal[0], fan.normal[1], fan.normal[2], fan.force], o);
-    });
-    this.device.queue.writeBuffer(this.fans, 0, buf);
+    this.device.queue.writeBuffer(this.fans, 0, packFans(fans)); // layout: see FANS_BYTES in fans.ts
   }
 
   /**

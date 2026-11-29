@@ -1,8 +1,9 @@
 import raw from '../../src/plan/floorplan.json';
 import { validateFloorplan, type Floorplan } from '../../src/plan/schema';
 import { CellType, cellCenter, idx, openingCells, setOpening, voxelize, type Grid } from '../../src/plan/voxelize';
-import { wallLength } from '../../src/plan/geometry';
-import { fanToGpu, makeFan, type Fan, type FanGpu } from '../../src/sim/fans';
+import { pointInPolygon, wallLength } from '../../src/plan/geometry';
+import { AIRCON, fanToGpu, makeFan, nearestWallFace, type Fan, type FanGpu } from '../../src/sim/fans';
+import { canPlaceFan } from '../../src/ui/fans';
 import { assignWindBoundaries, windVectorPlan } from '../../src/sim/boundaries';
 import { LbmSolver, type SolverParams } from '../../src/sim/lbm';
 import { buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, interfaceIndices, openingFlows, roomStats, sampleIndices } from '../../src/sim/stats';
@@ -392,6 +393,102 @@ window.gpuTests = {
     }
     return {
       t: solver.t, fanPos: fan.pos, dir: fan.dir, clearAheadM: clearM, levels, nonFinite, maxSpeedMs,
+      level1Ms: levels[1].snapshotMs, level2Ms: levels[2].snapshotMs, level3Ms: levels[3].snapshotMs,
+    };
+  },
+
+  /**
+   * Aircon in still air (no wind, all openings closed) on a main_bed wall: for each wall, a click 0.3 m
+   * off the face at the wall's midpoint, on the side inside main_bed, kept if canPlaceFan accepts it;
+   * the one with the most FLUID cells ahead (horizontally, at hub height) wins. After `seconds` at each
+   * of levels 1..3 (reset between), the speed at hub + `ahead` m along dir, averaged over the 3 x 3 cells
+   * around that point spanned by the tangent axis and z; also the mean of that over the last second.
+   */
+  async airconJet(opts: { seconds: number; ahead: number; dx?: number }) {
+    const device = await getDevice();
+    const plan = validateFloorplan(raw);
+    const grid = voxelize(plan, opts.dx ?? 0.1);
+    const units = makeUnits(grid.dx);
+    const solver = await LbmSolver.create(device, grid, { units });
+    plan.openings.forEach((op, o) => {
+      if (!op.initiallyOpen) return;
+      const { indices, types } = setOpening(grid, plan, o, false);
+      solver.setCellTypes(indices, types);
+    });
+    const room = plan.rooms.find((r) => r.id === 'main_bed')!;
+    const cellOf = (x: number, y: number, z: number): [number, number, number] =>
+      [Math.floor((x + grid.margin) / grid.dx), Math.floor((y + grid.margin) / grid.dx), Math.floor(z / grid.dx) + 1];
+    const fluid = (i: number, j: number, k: number) =>
+      i >= 0 && j >= 0 && k >= 0 && i < grid.nx && j < grid.ny && k < grid.nz && grid.cellType[idx(grid, i, j, k)] === CellType.FLUID;
+    let best: { fan: Fan; wall: string; clearM: number } | undefined;
+    for (const w of plan.walls) {
+      const len = wallLength(w);
+      if (len < 0.8) continue;
+      const ux = (w.b[0] - w.a[0]) / len, uy = (w.b[1] - w.a[1]) / len;
+      for (const side of [1, -1]) {
+        const off = w.thickness / 2 + 0.3;
+        const at: [number, number] = [(w.a[0] + w.b[0]) / 2 - uy * side * off, (w.a[1] + w.b[1]) / 2 + ux * side * off];
+        if (!pointInPolygon(at, room.polygon) || !canPlaceFan('aircon', at, plan, grid).ok) continue;
+        const fan: Fan = makeFan('aircon', at, plan);
+        if (!pointInPolygon([fan.pos[0], fan.pos[1]], room.polygon)) continue;
+        const h = Math.hypot(fan.dir[0], fan.dir[1]);
+        let n = 0;
+        for (;;) {
+          const d = (n + 1) * grid.dx;
+          const [i, j, k] = cellOf(fan.pos[0] + (fan.dir[0] / h) * d, fan.pos[1] + (fan.dir[1] / h) * d, fan.pos[2]);
+          if (!fluid(i, j, k)) break;
+          n++;
+        }
+        const clearM = n * grid.dx;
+        const wall = nearestWallFace(at, plan, AIRCON.snap)!.wall.id; // the wall it snapped to
+        if (!best || clearM > best.clearM) best = { fan, wall, clearM };
+      }
+    }
+    if (!best) throw new Error('airconJet: no main_bed wall accepts an aircon');
+    const { fan } = best;
+    const gpu0 = fanToGpu(fan, grid);
+    const p = fan.pos.map((v, a) => v + fan.dir[a] * opts.ahead) as [number, number, number];
+    const [pi, pj, pk] = cellOf(...p);
+    const alongI = Math.abs(gpu0.tangent![0]) >= Math.abs(gpu0.tangent![1]);
+    const cells: number[] = [];
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      cells.push(idx(grid, pi + (alongI ? a : 0), pj + (alongI ? 0 : a), pk + b));
+    }
+    const probe = Uint32Array.from(cells);
+    const patchFluid = cells.every((c) => grid.cellType[c] === CellType.FLUID);
+    const speedAt = async () => {
+      const f = await solver.readCells(probe);
+      let sum = 0;
+      for (let n = 0; n < cells.length; n++) sum += Math.hypot(f[4 * n], f[4 * n + 1], f[4 * n + 2]);
+      return (sum / cells.length) * units.uScale;
+    };
+    const steps = Math.round(opts.seconds * units.stepsPerSecond);
+    // Diagnostics: single-cell speed along the jet axis at these distances (m) from the hub.
+    const axisAt = [0.125, 0.25, 0.5, 0.75, 1.0];
+    const axisCells = Uint32Array.from(axisAt.map((s) => idx(grid, ...cellOf(...(fan.pos.map((v, a) => v + fan.dir[a] * s) as [number, number, number])))));
+    const levels: Record<string, { snapshotMs: number; lastSecondMeanMs: number; axisMs: number[] }> = {};
+    let nonFinite = 0, maxSpeedMs = 0;
+    for (const level of [1, 2, 3] as const) {
+      solver.reset();
+      solver.setFans([fanToGpu({ ...fan, level }, grid)]);
+      const tail = Math.round(units.stepsPerSecond), every = 50;
+      await run(device, solver, steps - tail);
+      let sum = 0, n = 0;
+      for (let s = 0; s < tail; s += every) {
+        await run(device, solver, every);
+        sum += await speedAt(); n++;
+      }
+      const r = scan(grid, await solver.readField());
+      nonFinite += r.nonFinite;
+      maxSpeedMs = Math.max(maxSpeedMs, r.maxU * units.uScale);
+      const ax = await solver.readCells(axisCells);
+      const axisMs = axisAt.map((_, q) => +(Math.hypot(ax[4 * q], ax[4 * q + 1], ax[4 * q + 2]) * units.uScale).toFixed(3));
+      levels[level] = { snapshotMs: await speedAt(), lastSecondMeanMs: sum / n, axisMs };
+    }
+    return {
+      t: solver.t, dx: grid.dx, wall: best.wall, fanPos: fan.pos, dir: fan.dir, clearAheadM: best.clearM,
+      probe: [pi, pj, pk], patchFluid, halfWidth: gpu0.halfWidth, halfHeight: gpu0.halfHeight,
+      levels, nonFinite, maxSpeedMs,
       level1Ms: levels[1].snapshotMs, level2Ms: levels[2].snapshotMs, level3Ms: levels[3].snapshotMs,
     };
   },
