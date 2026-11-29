@@ -35,6 +35,10 @@ export interface SceneHandles {
   openingTooltip(ev: PointerEvent): string | null;
   /** Dev/test: which camera is active and how many wall cells are drawn. */
   info(): { camera: 'perspective' | 'orthographic'; wallCells: number };
+  /** 3D camera state: `px,py,pz;tx,ty,tz` (position then target), or empty string for preset view. */
+  getCam3dState(): string;
+  /** 2D camera state: `zoom;panX,panZ`, or empty string for default frame. */
+  getCam2dState(): string;
   setOpeningVisual(o: number, open: boolean): void;
   /** Index into plan.openings of the opening under the pointer, or null. */
   pickOpening(ev: PointerEvent): number | null;
@@ -455,6 +459,15 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
     },
     info() {
       return { camera: grid.kind === '2d' ? 'orthographic' : 'perspective', wallCells: grid.kind === '2d' ? grid.m2.wallCount : grid.wallCount };
+    },
+    getCam3dState(): string {
+      const p = camera3d.position, t = controls3d.target;
+      return `${p.x},${p.y},${p.z};${t.x},${t.y},${t.z}`;
+    },
+    getCam2dState(): string {
+      const z = top.camera.zoom;
+      const t = top.controls.target;
+      return `${z};${t.x},${t.z}`;
     },
     pickBlock(ev) {
       aim(ev);

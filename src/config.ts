@@ -46,6 +46,16 @@ export interface PerfSettings {
   mode: SimMode;
   /** Height (m) of the 2D plan slice. */
   z2d: (typeof PERF_Z2D)[number];
+  /** Smoke mode persisted in the URL hash. */
+  smoke: 'off' | 'everywhere' | 'opening'; // same union as SmokeMode in panel.ts
+  /** Index into `plan.openings` for smoke seeding (-1 = N/A). */
+  smokeOpening: number;
+  /** Cool-air tracer overlay on the slice (persisted in the URL hash). */
+  coolOn: boolean;
+  /** 3D camera state: `px,py,pz;tx,ty,tz` (position then target), or empty for preset view. */
+  cam3d: string;
+  /** 2D camera state: `zoom;panX,panZ`, or empty for default frame. */
+  cam2d: string;
 }
 
 /** The fields a preset sets; the mode and the 2D height are kept when a preset is picked. */
@@ -61,7 +71,7 @@ export const PERF_PRESETS: Record<PerfPresetName, PerfPreset> = {
 
 /** Start-up settings: today's benchmark choice of resolution, the 6 m app margin, 20k particles, 3D. */
 export const DEFAULT_PERF: PerfSettings = {
-  resolution: 'auto', margin: APP_MARGIN as 6, particles: 20000, res2d: 0.05, mode: '3d', z2d: 1.1,
+  resolution: 'auto', margin: APP_MARGIN as 6, particles: 20000, res2d: 0.05, mode: '3d', z2d: 1.1, smoke: 'off', smokeOpening: -1, coolOn: false, cam3d: '', cam2d: '',
 };
 
 /** The preset `s` equals in all four preset fields (mode and z2d are ignored), or null (shown as Custom). */

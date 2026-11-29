@@ -59,7 +59,7 @@ export function createPerfPanel(initial: PerfSettings, onChange: (next: PerfSett
   const res2dNote = h('span', { id: 'perf-res2d-note', className: 'hint', text: 'used in 2D mode' });
 
   const el = h('section', { id: 'perf' },
-    h('h2', { text: 'Performance' }),
+    h('h2', { text: 'Quality' }),
     h('div', { className: 'row' }, ...presetBtns.map((x) => x.b), h('span', {}, 'Preset: ', presetText)),
     h('div', { className: 'row' }, h('label', { htmlFor: 'perf-res' }, 'Resolution '), res),
     h('div', { className: 'row' }, 'Margin ', ...marginBtns.map((x) => x.b)),
