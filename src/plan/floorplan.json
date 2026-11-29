@@ -1,4 +1,5 @@
 {
+  "_comment": "Wall ids are named by position on the drawing, not by compass. The drawing's top edge faces South (northAngleDeg 180), so e.g. X-N-TOP, the top-of-drawing facade, is the south facade. Ids are kept as-is because tests and saved URLs refer to them.",
   "ceiling": 2.6,
   "northAngleDeg": 180,
   "walls": [
