@@ -251,6 +251,21 @@ async function main(): Promise<void> {
     (window as unknown as { __app: unknown }).__app = {
       getScenario: () => scenario,
       applyScenario: (s: Scenario) => setScenario(s),
+      setView: (v: 'top' | 'isoNE' | 'isoSW' | 'front') => view.setView(v),
+      /** Mean over the last `windowS` simulated seconds of exterior-opening flows (m3/s, + = into the flat) and room stats. */
+      averaged: (windowS: number) => {
+        if (devHistory.length === 0) return null;
+        const tEnd = devHistory[devHistory.length - 1].t;
+        const h = devHistory.filter((e) => e.t >= tEnd - windowS);
+        const flows: Record<string, number> = {};
+        for (const id of Object.keys(h[0].flows)) flows[id] = h.reduce((a, e) => a + e.flows[id], 0) / h.length;
+        const rooms = h[0].rooms.map((r, i) => ({
+          roomId: r.roomId,
+          meanSpeed: h.reduce((a, e) => a + e.rooms[i].meanSpeed, 0) / h.length,
+          ach: h.reduce((a, e) => a + e.rooms[i].ach, 0) / h.length,
+        }));
+        return { tEnd, samples: h.length, flows, rooms };
+      },
       isOpeningVisualOpen: (id: string) => visualOpen.get(id),
       /** Client (CSS px) coordinates of a plan point (x, y, height), for driving real clicks. */
       planToClient: (x: number, y: number, z = 0) => {
@@ -330,6 +345,7 @@ async function main(): Promise<void> {
   gatherIdx.set(fluxIdx, 0);
   gatherIdx.set(faceIdx, fluxIdx.length);
   const statsK = heightToK(g, STATS_HEIGHT);
+  const devHistory: { t: number; flows: Record<string, number>; rooms: ReturnType<typeof roomStats> }[] = [];
   let statsBusy = false, lastStats = -Infinity;
   const refreshStats = async (): Promise<void> => {
     // both copies are queued synchronously, right behind the latest steps
@@ -339,6 +355,13 @@ async function main(): Promise<void> {
     const st = roomStats(plan, g, flows, sliceData, statsK, units, faceSamples, faceFlow);
     panel.setStats(st);
     labels.update(st);
+    if (import.meta.env.DEV) {
+      // dev hook history: flows by opening id, positive = INTO the flat for exterior openings
+      const byId: Record<string, number> = {};
+      plan.openings.forEach((op, n) => { byId[op.id] = op.rooms[1] === 'outside' ? -flows[n] : flows[n]; });
+      devHistory.push({ t: Math.max(0, pacer.completedSteps - simBase) * units.dt, flows: byId, rooms: st });
+      if (devHistory.length > 400) devHistory.shift();
+    }
   };
 
   $('status').hidden = true;
