@@ -105,7 +105,7 @@ test('required room ids exist', () => {
 
 // Owner corrections (phase 2 spec section 1): parent windows as they were traced, before the split.
 const PARENTS = [
-  { id: 'W-MB-S', count: 4, wallId: 'X-N-TOP', offset: 0.79, width: 1.82, sill: 1.0, head: 2.1, openFraction: 0.9, rooms: ['main_bed', 'outside'] },
+  { id: 'W-MB-S', count: 3, wallId: 'X-N-TOP', offset: 0.79, width: 1.82, sill: 1.0, head: 2.1, openFraction: 0.9, rooms: ['main_bed', 'outside'] },
   { id: 'W-LD-S', count: 4, wallId: 'X-LD-N', offset: 0.56, width: 2.43, sill: 1.0, head: 2.1, openFraction: 0.9, rooms: ['living_dining', 'outside'] },
   { id: 'W-B2-S', count: 3, wallId: 'X-N-TOP', offset: 3.66, width: 1.83, sill: 1.0, head: 2.1, openFraction: 0.9, rooms: ['bed2', 'outside'] },
   { id: 'W-B3-S', count: 3, wallId: 'X-N-TOP', offset: 6.59, width: 1.82, sill: 1.0, head: 2.1, openFraction: 0.9, rooms: ['bed3', 'outside'] },

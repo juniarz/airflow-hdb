@@ -25,7 +25,7 @@ describe('scenario', () => {
     const closed = openingPreset(plan, base, 'allClosed');
     const s = openingPreset(plan, closed, 'night');
     const bedroomPanels = plan.openings.map((o) => o.id).filter((id) => /^W-(MB|B2|B3)-S-\d$/.test(id));
-    expect(bedroomPanels).toHaveLength(10);
+    expect(bedroomPanels).toHaveLength(9);
     for (const id of ['D-MB', 'D-B2', 'D-B3']) expect(s.open[id]).toBe(false);
     for (const id of bedroomPanels) expect(s.open[id], id).toBe(true);
     for (const o of plan.openings) {
@@ -43,7 +43,7 @@ describe('scenario', () => {
     expect(Object.keys(all.open)).toHaveLength(plan.openings.length);
     expect(Object.values(all.open).every(Boolean)).toBe(true);
     expect(Object.values(none.open).some(Boolean)).toBe(false);
-    for (const id of ['W-MB-S-4', 'G-YARD-3']) expect([all.open[id], none.open[id]]).toEqual([true, false]);
+    for (const id of ['W-MB-S-1', 'G-YARD-3']) expect([all.open[id], none.open[id]]).toEqual([true, false]);
   });
 });
 
@@ -52,7 +52,7 @@ describe('windowGroup', () => {
 
   test('a panel maps to its parent window', () => {
     expect(windowGroup('W-MB-S-1', ids)).toBe('W-MB-S');
-    expect(windowGroup('W-MB-S-4', ids)).toBe('W-MB-S');
+    expect(windowGroup('W-MB-S-3', ids)).toBe('W-MB-S');
     expect(windowGroup('W-B2-S-3', ids)).toBe('W-B2-S');
     expect(windowGroup('G-YARD-2', ids)).toBe('G-YARD');
   });
@@ -72,7 +72,7 @@ describe('windowGroup', () => {
   test('every plan opening falls in a group of 1, 3 or 4 members', () => {
     const groups = new Map<string, number>();
     for (const id of ids) groups.set(windowGroup(id, ids), (groups.get(windowGroup(id, ids)) ?? 0) + 1);
-    expect(Object.fromEntries([...groups].filter(([, n]) => n > 1))).toEqual({ 'W-MB-S': 4, 'W-LD-S': 4, 'W-B2-S': 3, 'W-B3-S': 3, 'G-YARD': 3 });
+    expect(Object.fromEntries([...groups].filter(([, n]) => n > 1))).toEqual({ 'W-MB-S': 3, 'W-LD-S': 4, 'W-B2-S': 3, 'W-B3-S': 3, 'G-YARD': 3 });
   });
 
   test('calm preset changes speed only', () => {

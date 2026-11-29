@@ -16,7 +16,7 @@ describe('openings checklist grouping', () => {
 
   test('panelled windows are one group per room, panels in order; doors stay single', () => {
     expect(room('main_bed').groups).toEqual([
-      { id: 'W-MB-S', members: ['W-MB-S-1', 'W-MB-S-2', 'W-MB-S-3', 'W-MB-S-4'] },
+      { id: 'W-MB-S', members: ['W-MB-S-1', 'W-MB-S-2', 'W-MB-S-3'] },
       { id: 'D-MB', members: ['D-MB'] },
     ]);
     expect(room('bed2').groups.map((g) => [g.id, g.members.length])).toEqual([['W-B2-S', 3], ['D-B2', 1]]);

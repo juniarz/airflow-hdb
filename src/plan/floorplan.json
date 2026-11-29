@@ -39,10 +39,9 @@
     { "id": "SH-E",      "a": [8.2, 4.77],     "b": [8.2, 6.74],      "thickness": 0.27,  "structural": true,  "exterior": false }
   ],
   "openings": [
-    { "id": "W-MB-S-1", "kind": "window", "wallId": "X-N-TOP", "offset": 0.79, "width": 0.455, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["main_bed", "outside"] },
-    { "id": "W-MB-S-2", "kind": "window", "wallId": "X-N-TOP", "offset": 1.245, "width": 0.455, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["main_bed", "outside"] },
-    { "id": "W-MB-S-3", "kind": "window", "wallId": "X-N-TOP", "offset": 1.7, "width": 0.455, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["main_bed", "outside"] },
-    { "id": "W-MB-S-4", "kind": "window", "wallId": "X-N-TOP", "offset": 2.155, "width": 0.455, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["main_bed", "outside"] },
+    { "id": "W-MB-S-1", "kind": "window", "wallId": "X-N-TOP", "offset": 0.79, "width": 0.6066667, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["main_bed", "outside"] },
+    { "id": "W-MB-S-2", "kind": "window", "wallId": "X-N-TOP", "offset": 1.3966667, "width": 0.6066667, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["main_bed", "outside"] },
+    { "id": "W-MB-S-3", "kind": "window", "wallId": "X-N-TOP", "offset": 2.0033333, "width": 0.6066667, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["main_bed", "outside"] },
     { "id": "W-B2-S-1", "kind": "window", "wallId": "X-N-TOP", "offset": 3.66, "width": 0.61, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["bed2", "outside"] },
     { "id": "W-B2-S-2", "kind": "window", "wallId": "X-N-TOP", "offset": 4.27, "width": 0.61, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["bed2", "outside"] },
     { "id": "W-B2-S-3", "kind": "window", "wallId": "X-N-TOP", "offset": 4.88, "width": 0.61, "sill": 1.0, "head": 2.1, "openFraction": 0.9, "initiallyOpen": true,  "rooms": ["bed2", "outside"] },
