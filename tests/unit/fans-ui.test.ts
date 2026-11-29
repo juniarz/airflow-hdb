@@ -3,8 +3,9 @@ import raw from '../../src/plan/floorplan.json';
 import { validateFloorplan } from '../../src/plan/schema';
 import { polygonCentroid } from '../../src/render/labels';
 import { voxelize } from '../../src/plan/voxelize';
-import { canPlaceFan, canPlaceWindowFan, yawToDir } from '../../src/ui/fans';
-import { MAX_FANS } from '../../src/sim/fans';
+import { canPlaceFan, canPlaceWindowFan, reverseDir, toggleWindowFanDir, windowFanBlowsIn, yawToDir } from '../../src/ui/fans';
+import { decodeScenario, defaultScenario, encodeScenario } from '../../src/ui/scenario';
+import { MAX_FANS, makeFan } from '../../src/sim/fans';
 
 const plan = validateFloorplan(raw);
 const g = voxelize(plan, 0.1, 3);
@@ -50,5 +51,33 @@ describe('yawToDir', () => {
     const d = yawToDir(30, 45);
     expect(d[2]).toBeCloseTo(Math.SQRT1_2);
     expect(Math.hypot(...d)).toBeCloseTo(1);
+  });
+});
+
+describe('window fan In/Out toggle', () => {
+  const fan = { ...makeFan('window', [0, 0], plan, 'W-B2-S'), id: 'f1' };
+
+  test('a new window fan blows in; toggling negates dir and blows out; toggling again restores it', () => {
+    expect(windowFanBlowsIn(fan, plan)).toBe(true);
+    const out = { ...fan, dir: toggleWindowFanDir(fan) };
+    expect(out.dir).toEqual(fan.dir.map((v) => -v + 0));
+    expect(windowFanBlowsIn(out, plan)).toBe(false);
+    const back = { ...out, dir: toggleWindowFanDir(out) };
+    expect(back.dir).toEqual(fan.dir);
+    expect(windowFanBlowsIn(back, plan)).toBe(true);
+  });
+
+  test('reverseDir produces no negative zeros', () => {
+    const r = reverseDir([0, 1, 0]);
+    expect(Object.is(r[0], 0)).toBe(true);
+    expect(Object.is(r[2], 0)).toBe(true);
+    expect(r[1]).toBe(-1);
+  });
+
+  test('an outward window fan survives the URL round trip', () => {
+    const s = { ...defaultScenario(plan), fans: [{ ...fan, dir: toggleWindowFanDir(fan) }] };
+    const back = decodeScenario(encodeScenario(s), plan);
+    expect(back).toEqual(s);
+    expect(windowFanBlowsIn(back.fans[0], plan)).toBe(false);
   });
 });

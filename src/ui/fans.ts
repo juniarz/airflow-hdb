@@ -1,6 +1,6 @@
 import type { Floorplan } from '../plan/schema';
 import { CellType, idx, type Grid } from '../plan/voxelize';
-import { MAX_FANS, type Fan, type FanKind } from '../sim/fans';
+import { MAX_FANS, makeFan, type Fan, type FanKind } from '../sim/fans';
 
 export type PlaceResult = { ok: true } | { ok: false; reason: string };
 
@@ -52,6 +52,23 @@ export function dirToYawTilt(d: readonly [number, number, number]): { yaw: numbe
     yaw: (Math.atan2(d[1], d[0]) * 180) / Math.PI,
     tilt: (Math.asin(Math.max(-1, Math.min(1, d[2] / n))) * 180) / Math.PI,
   };
+}
+
+/** Reversed direction, with no negative zeros (so a URL round trip still deep-equals). */
+export function reverseDir(d: readonly [number, number, number]): [number, number, number] {
+  return [-d[0] + 0, -d[1] + 0, -d[2] + 0];
+}
+
+/** Whether a window fan blows inward (along makeFan's default direction for its opening). */
+export function windowFanBlowsIn(f: Fan, plan: Floorplan): boolean {
+  if (f.kind !== 'window' || f.openingId === undefined) return true;
+  const d = makeFan('window', [0, 0], plan, f.openingId).dir;
+  return f.dir[0] * d[0] + f.dir[1] * d[1] + f.dir[2] * d[2] >= 0;
+}
+
+/** The In/Out toggle on a window-fan row: the fan's direction negated. */
+export function toggleWindowFanDir(f: Fan): Fan['dir'] {
+  return reverseDir(f.dir);
 }
 
 let nextFanNumber = 1;

@@ -1,7 +1,7 @@
 import type { Floorplan } from '../plan/schema';
 import type { Fan, FanKind } from '../sim/fans';
 import { h } from './dom';
-import { dirToYawTilt, yawToDir } from './fans';
+import { dirToYawTilt, toggleWindowFanDir, windowFanBlowsIn, yawToDir } from './fans';
 import type { Scenario } from './scenario';
 
 export interface FansPanelHandlers {
@@ -55,7 +55,7 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
     else on.onPlaceMode(kindSel.value as 'standing' | 'ceiling');
   });
 
-  type Row = { el: HTMLElement; level: HTMLSelectElement; tilt: HTMLInputElement | null; tiltVal: HTMLElement | null };
+  type Row = { el: HTMLElement; level: HTMLSelectElement; tilt: HTMLInputElement | null; tiltVal: HTMLElement | null; dirBtn: HTMLButtonElement | null };
   const rows = new Map<string, Row>();
   let signature = '';
 
@@ -63,6 +63,7 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
     const level = h('select', { className: 'fan-level' });
     for (let l = 0; l <= 3; l++) level.append(h('option', { value: l, text: `Speed ${l}` }));
     level.addEventListener('change', () => patch(f.id, { level: Number(level.value) as Fan['level'] }));
+    level.addEventListener('click', (ev) => ev.stopPropagation());
     const del = h('button', { className: 'fan-del', text: 'Delete' });
     del.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -70,7 +71,17 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
       emit(cur.fans.filter((x) => x.id !== f.id));
     });
     const title = f.openingId ? `${KIND_LABEL[f.kind]} ${f.openingId}` : KIND_LABEL[f.kind];
-    const top = h('div', { className: 'row' }, h('b', { text: `${f.id}` }), ` ${title} `, level, del);
+    let dirBtn: HTMLButtonElement | null = null;
+    if (f.kind === 'window') {
+      const b = h('button', { className: 'fan-dir', title: 'Blow into or out of the room' });
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const fan = cur.fans.find((x) => x.id === f.id);
+        if (fan) patch(f.id, { dir: toggleWindowFanDir(fan) });
+      });
+      dirBtn = b;
+    }
+    const top = h('div', { className: 'row' }, h('b', { text: `${f.id}` }), ` ${title} `, level, ...(dirBtn ? [dirBtn] : []), del);
     const el = h('div', { className: 'fan-row', id: `fan-row-${f.id}` }, top);
     el.dataset.fan = f.id;
     let tilt: HTMLInputElement | null = null, tiltVal: HTMLElement | null = null;
@@ -78,6 +89,7 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
       tilt = h('input', { type: 'range', className: 'fan-tilt', min: -45, max: 45, step: 1, value: 0 });
       tiltVal = h('span', { className: 'fan-tilt-val' });
       const t = tilt;
+      t.addEventListener('click', (ev) => ev.stopPropagation());
       t.addEventListener('input', () => {
         const fan = cur.fans.find((x) => x.id === f.id);
         if (!fan) return;
@@ -87,7 +99,7 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
       el.append(h('div', { className: 'row' }, 'Tilt ', tilt, tiltVal));
     }
     el.addEventListener('click', () => on.onSelect(selected === f.id ? null : f.id));
-    return { el, level, tilt, tiltVal };
+    return { el, level, tilt, tiltVal, dirBtn };
   };
 
   const panel: FansPanel = {
@@ -109,6 +121,7 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
         const r = rows.get(f.id);
         if (!r) continue;
         r.level.value = String(f.level);
+        if (r.dirBtn) r.dirBtn.textContent = windowFanBlowsIn(f, plan) ? 'In' : 'Out';
         if (r.tilt && r.tiltVal) {
           const t = Math.round(dirToYawTilt(f.dir).tilt);
           r.tilt.value = String(t);
