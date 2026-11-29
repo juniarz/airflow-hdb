@@ -8,7 +8,7 @@ import { heightToK } from '../sim/stats';
 type RGB = [number, number, number];
 
 /** Colour ramp stops (m/s, RGB): blue, cyan, green, yellow, orange, red; flat above SPEED_MAX. */
-const STOPS: [number, RGB][] = [
+export const STOPS: [number, RGB][] = [
   [0.0, [0.05, 0.15, 0.85]],
   [0.8, [0.0, 0.65, 0.95]],
   [1.6, [0.1, 0.8, 0.3]],

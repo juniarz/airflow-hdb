@@ -12,7 +12,9 @@ import { createScene } from './render/scene';
 import { createSlice } from './render/slice';
 import { GpuPacer, StepClock } from './loop';
 import { createLabels } from './render/labels';
-import { createPanel } from './ui/panel';
+import { createParticles } from './render/particles';
+import { createGlyphs } from './render/glyphs';
+import { createPanel, type SmokeMode } from './ui/panel';
 import { defaultScenario, type Scenario } from './ui/scenario';
 import './ui/panel.css';
 import {
@@ -100,7 +102,11 @@ async function main(): Promise<void> {
   const canvas = $('view') as HTMLCanvasElement;
   const view = await createScene(canvas, plan, g, device);
   const slice = createSlice(view.scene, g);
-  slice.setHeight(SLICE_HEIGHT);
+  let sliceZ = SLICE_HEIGHT;
+  slice.setHeight(sliceZ);
+  const particles = createParticles(view, solver);
+  const glyphs = createGlyphs(view.scene, g);
+  let lastSlice: { data: Float32Array; z: number } | null = null;
 
   // Scenario: wind, openings (fans arrive in Task 12). applyScenario diffs against the previous one.
   const visualOpen = new Map<string, boolean>(plan.openings.map((o) => [o.id, o.initiallyOpen]));
@@ -129,6 +135,21 @@ async function main(): Promise<void> {
   let scenario = defaultScenario(plan);
   applyScenario(scenario, null, true);
 
+  // Smoke: re-seeded when the mode changes, and when the seeding opening opens or closes.
+  const smoke = { mode: 'off' as SmokeMode, opening: -1, seededOpen: false };
+  const applySmoke = (): void => {
+    particles.setVisible(smoke.mode !== 'off');
+    let note = '';
+    if (smoke.mode === 'everywhere') particles.seedEverywhere();
+    else if (smoke.mode === 'opening') {
+      const op = plan.openings[smoke.opening];
+      smoke.seededOpen = op !== undefined && particles.seedFromOpening(smoke.opening);
+      if (!op) particles.seedEverywhere();
+      if (!smoke.seededOpen) note = `${op ? op.id : 'No opening'} is closed: smoke from everywhere.`;
+    }
+    panel.setSmokeNote(note);
+  };
+
   const sim = { playing: true, speed: 1 };
   let simBase = 0; // completed steps at the last reset
   let inFlightSteps = 0;
@@ -137,10 +158,14 @@ async function main(): Promise<void> {
     applyScenario(next, scenario);
     scenario = next;
     panel.sync(next);
+    if (smoke.mode === 'opening') {
+      const op = plan.openings[smoke.opening];
+      if (op && (next.open[op.id] ?? op.initiallyOpen) !== smoke.seededOpen) applySmoke();
+    }
   };
   const panel = createPanel($('panel'), plan, scenario, SLICE_HEIGHT, {
     onScenario: setScenario,
-    onSliceHeight: (z) => slice.setHeight(z),
+    onSliceHeight: (z) => { sliceZ = z; slice.setHeight(z); },
     onPlay: (p) => { sim.playing = p; },
     onSimSpeed: (f) => { sim.speed = f; },
     onReset: () => {
@@ -148,12 +173,25 @@ async function main(): Promise<void> {
       simBase = pacer.completedSteps + inFlightSteps;
       applyScenario(scenario, null, true);
     },
+    onSmoke: (mode, opening) => {
+      smoke.mode = mode;
+      smoke.opening = opening;
+      applySmoke();
+    },
+    onArrows: (on) => {
+      glyphs.setVisible(on);
+      if (on && lastSlice) glyphs.update(lastSlice.data, lastSlice.z, units.uScale);
+    },
   });
   if (import.meta.env.DEV) {
     (window as unknown as { __app: unknown }).__app = {
       getScenario: () => scenario,
       applyScenario: (s: Scenario) => setScenario(s),
       isOpeningVisualOpen: (id: string) => visualOpen.get(id),
+    };
+    (window as unknown as { __debug: unknown }).__debug = {
+      particleStats: () => particles.stats(),
+      glyphCount: () => glyphs.count,
     };
   }
 
@@ -223,6 +261,7 @@ async function main(): Promise<void> {
         const steps = clock.take();
         if (steps > 0) {
           solver.step(steps);
+          particles.advance(steps);
           pacer.submitted(steps);
           inFlightSteps += steps;
           device.queue.onSubmittedWorkDone().then(() => { pacer.completed(steps); inFlightSteps -= steps; }, fail);
@@ -247,9 +286,14 @@ async function main(): Promise<void> {
       if (!reading && now - lastRead >= SLICE_READ_MS) {
         reading = true;
         lastRead = now;
-        const k = slice.k;
+        const k = slice.k, z = sliceZ;
         solver.readSlice(k)
-          .then((data) => { if (slice.k === k) slice.update(data, units.uScale); })
+          .then((data) => {
+            if (slice.k !== k) return;
+            slice.update(data, units.uScale);
+            lastSlice = { data, z };
+            glyphs.update(data, z, units.uScale);
+          })
           .catch(fail)
           .finally(() => { reading = false; });
       }

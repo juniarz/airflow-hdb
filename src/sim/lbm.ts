@@ -215,6 +215,14 @@ export class LbmSolver {
     return this.fields[this.time % 2];
   }
 
+  /**
+   * Cell types packed four per u32 (byte c%4 of word c/4 is cell c's CellType), kept current by
+   * setCellTypes. Read-only for other passes (e.g. particle advection).
+   */
+  get typesBuffer(): GPUBuffer {
+    return this.types;
+  }
+
   get t(): number {
     return this.time;
   }

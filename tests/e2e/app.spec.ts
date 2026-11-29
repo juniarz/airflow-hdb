@@ -67,3 +67,47 @@ test('unticking W-LD-W in checklist turns its 3D cells red and updates stats wit
   // the table must show a clearly different ACH (> 5 % change) within 2 s
   await expect.poll(async () => Math.abs((await achOf(page, 'living_dining')) - before) / before, { timeout: 2_000, intervals: [250] }).toBeGreaterThan(0.05);
 });
+
+test('particles toggle on, seed from W-B2-S: after 5 s under SW wind, mean particle y increased (moved north)', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  // SW wind (default) through the 4 s ramp, so W-B2-S is an inflow window
+  await expect.poll(async () => parseFloat((await page.locator('#simt').textContent()) ?? '') || 0, { timeout: 40_000 }).toBeGreaterThan(5);
+  await page.locator('#smoke-opening-id').selectOption('W-B2-S');
+  await page.locator('#smoke-opening').check();
+  await expect(page.locator('#smoke-note')).toHaveText('');
+  const stats = () => page.evaluate(() => (window as any).__debug.particleStats() as Promise<{ meanY: number; count: number }>);
+  await expect.poll(async () => (await stats()).count, { timeout: 5_000 }).toBeGreaterThan(1000);
+  const before = await stats();
+  const t0 = parseFloat((await page.locator('#simt').textContent()) ?? '');
+  await expect.poll(async () => parseFloat((await page.locator('#simt').textContent()) ?? '') - t0, { timeout: 30_000 }).toBeGreaterThan(5);
+  const after = await stats();
+  console.log('particleStats', before, after);
+  expect(after.count).toBeGreaterThan(1000);
+  expect(after.meanY).toBeGreaterThan(before.meanY);
+  expect(errors).toEqual([]);
+});
+
+test('glyph toggle shows instanced mesh with count > 0', async ({ page }) => {
+  await ready(page);
+  const count = () => page.evaluate(() => (window as any).__debug.glyphCount() as number);
+  expect(await count()).toBe(0);
+  await page.locator('#arrows').check();
+  await expect.poll(count, { timeout: 10_000 }).toBeGreaterThan(0);
+  await page.locator('#arrows').uncheck();
+  expect(await count()).toBe(0);
+});
+
+test('smoke from a closed opening falls back to everywhere with a note; opening it reseeds from it', async ({ page }) => {
+  await ready(page);
+  await page.locator('#smoke-opening-id').selectOption('D-SHELTER'); // closed by default
+  await page.locator('#smoke-opening').check();
+  await expect(page.locator('#smoke-note')).toContainText('D-SHELTER is closed');
+  await expect.poll(async () => (await page.evaluate(() => (window as any).__debug.particleStats())).count, { timeout: 5_000 }).toBeGreaterThan(1000);
+  await page.locator('#open-D-SHELTER').check();
+  await expect(page.locator('#smoke-note')).toHaveText('');
+  await page.locator('#smoke-off').check();
+  await expect(page.locator('#smoke-note')).toHaveText('');
+});

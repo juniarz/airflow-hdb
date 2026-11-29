@@ -19,3 +19,5 @@
 #stats th:first-child, #stats td:first-child { text-align: left; }
 #stats .rate-stuffy { color: #b7791f; font-weight: 600; }
 #stats .rate-breezy { color: #0f8a76; font-weight: 600; }
+#panel .note { font-size: 12px; color: #b7791f; min-height: 0; }
+#panel .note:empty { display: none; }

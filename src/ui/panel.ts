@@ -14,11 +14,18 @@ export interface PanelHandlers {
   onPlay(playing: boolean): void;
   onSimSpeed(factor: number): void;
   onReset(): void;
+  /** Smoke mode; `opening` is an index into plan.openings (used when mode is 'opening'). */
+  onSmoke(mode: SmokeMode, opening: number): void;
+  onArrows(on: boolean): void;
 }
+
+export type SmokeMode = 'off' | 'everywhere' | 'opening';
 
 export interface Panel {
   sync(s: Scenario): void;
   setStats(stats: RoomStat[]): void;
+  /** Short note under the smoke controls ('' clears it). */
+  setSmokeNote(text: string): void;
 }
 
 export const SLICE_PRESETS = [0.5, 1.1, 1.6] as const;
@@ -73,10 +80,31 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
   sliceVal.textContent = sliceZ.toFixed(1);
   const slice = section('Slice height (m)', h('div', { className: 'row' }, ...sliceBtns, sliceVal), sliceRange);
 
+  // Smoke and arrows (both off by default)
+  const smokeSel = h('select', { id: 'smoke-opening-id' });
+  for (const op of plan.openings) smokeSel.append(h('option', { value: op.id, text: op.id }));
+  const smokeNote = h('div', { id: 'smoke-note', className: 'note' });
+  const radios = (['off', 'everywhere', 'opening'] as const).map((mode) => {
+    const r = h('input', { type: 'radio', name: 'smoke', id: `smoke-${mode}`, value: mode, checked: mode === 'off' });
+    return { mode, r, label: h('label', {}, r, ` ${mode === 'off' ? 'Off' : mode === 'everywhere' ? 'Everywhere' : 'From opening'}`) };
+  });
+  const emitSmoke = () => {
+    const mode = radios.find((x) => x.r.checked)?.mode ?? 'off';
+    on.onSmoke(mode, plan.openings.findIndex((op) => op.id === smokeSel.value));
+  };
+  for (const { r } of radios) r.addEventListener('change', emitSmoke);
+  smokeSel.addEventListener('change', () => {
+    if (radios[2].r.checked) emitSmoke();
+  });
+  const arrows = h('input', { type: 'checkbox', id: 'arrows' });
+  arrows.addEventListener('change', () => on.onArrows(arrows.checked));
+  const smoke = section('Smoke', h('div', { className: 'row' }, ...radios.map((x) => x.label)), h('div', { className: 'row' }, smokeSel), smokeNote);
+  const arrowSec = section('Arrows', h('div', { className: 'row' }, h('label', {}, arrows, ' Show on the slice')));
+
   const stats = createStatsTable(plan);
   const sim = createSimControls({ play: on.onPlay, speed: on.onSimSpeed, reset: on.onReset });
 
-  root.append(section('Simulation', sim.el), wind, openings, slice, section('Rooms (1.1 m)', stats.el));
+  root.append(section('Simulation', sim.el), wind, openings, slice, smoke, arrowSec, section('Rooms (1.1 m)', stats.el));
 
   const panel: Panel = {
     sync(s) {
@@ -88,6 +116,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
       list.sync(s.open);
     },
     setStats: (st) => stats.update(st),
+    setSmokeNote: (text) => { smokeNote.textContent = text; },
   };
   panel.sync(initial);
   return panel;
