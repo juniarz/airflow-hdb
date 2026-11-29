@@ -206,13 +206,15 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
   const tipGeo = new ConeGeometry(0.06, 0.15, 12);
   const hitGeo = new SphereGeometry(0.22, 8, 6);
   const hitMat = new MeshBasicMaterial({ visible: false });
+  // Shared by every fan mesh and never recreated, so rebuilding while aiming allocates no materials.
+  const fanMat = new MeshLambertMaterial({ color: FAN_COLOR, transparent: true, opacity: 1 });
+  const fanSelectedMat = new MeshLambertMaterial({ color: FAN_SELECTED, transparent: true, opacity: 1 });
   let tipHits: Mesh[] = [];
   const setFans = (fans: readonly Fan[], selectedId: string | null) => {
     for (const c of [...fanGroup.children]) fanGroup.remove(c);
     tipHits = [];
     for (const f of fans) {
-      const color = f.id === selectedId ? FAN_SELECTED : FAN_COLOR;
-      const mat = new MeshLambertMaterial({ color, transparent: true, opacity: 1 });
+      const mat = f.id === selectedId ? fanSelectedMat : fanMat;
       const d = new Vector3(f.dir[0], f.dir[2], f.dir[1]).normalize(); // plan dir -> world
       const q = new Quaternion().setFromUnitVectors(Y_AXIS, d);
       const hub = worldVec(...f.pos);
