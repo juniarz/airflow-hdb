@@ -37,9 +37,30 @@ function frame(w: Wall): WallFrame {
   return len === 0 ? { ux: 1, uy: 0, len } : { ux: (w.b[0] - w.a[0]) / len, uy: (w.b[1] - w.a[1]) / len, len };
 }
 
+/**
+ * Perpendicular half-width used to pick wall cells. A wall thinner than one cell would otherwise
+ * fall between cell centres and vanish, so it is widened to dx/2 and tested half-open
+ * (see inWallBand), which picks exactly one cell layer.
+ */
+function bandHalf(g: Grid, w: Wall): number {
+  return Math.max(w.thickness / 2, g.dx / 2);
+}
+
+/**
+ * Whether perpendicular offset p lies in the wall's cell band. Walls at least one cell thick keep
+ * the closed test |p| <= thickness/2; thinner walls use the half-open [-dx/2, dx/2), so they get
+ * exactly one layer of cells wherever they sit relative to the grid.
+ */
+function inWallBand(g: Grid, w: Wall, p: number): boolean {
+  const h = w.thickness / 2;
+  if (h >= g.dx / 2) return Math.abs(p) <= h;
+  const H = g.dx / 2;
+  return p >= -H && p < H;
+}
+
 /** Cell index range of cells whose centres might lie in the wall's rectangle. */
 function wallCellBox(g: Grid, w: Wall) {
-  const h = w.thickness / 2;
+  const h = bandHalf(g, w);
   const x0 = Math.min(w.a[0], w.b[0]) - h, x1 = Math.max(w.a[0], w.b[0]) + h;
   const y0 = Math.min(w.a[1], w.b[1]) - h, y1 = Math.max(w.a[1], w.b[1]) + h;
   return {
@@ -80,13 +101,13 @@ export function voxelize(plan: Floorplan, dx: number, margin = 3): Grid {
 
   for (const w of plan.walls) {
     const f = frame(w);
-    const h = w.thickness / 2;
+    const h = bandHalf(g, w);
     const { i0, i1, j0, j1 } = wallCellBox(g, w);
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
         const [x, y] = cellCenter(g, i, j, 0);
         const [s, p] = wallCoords(w, f, x, y);
-        if (Math.abs(p) > h || s < -h || s > f.len + h) continue;
+        if (!inWallBand(g, w, p) || s < -h || s > f.len + h) continue;
         band[i + nx * j] = 1;
         for (let k = 1; k <= nz - 2; k++) {
           const c = idx(g, i, j, k);
@@ -102,13 +123,12 @@ export function voxelize(plan: Floorplan, dx: number, margin = 3): Grid {
   plan.openings.forEach((o, n0) => {
     const w = wallById.get(o.wallId)!;
     const f = frame(w);
-    const h = w.thickness / 2;
     const { i0, i1, j0, j1 } = wallCellBox(g, w);
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
         const [x, y] = cellCenter(g, i, j, 0);
         const [s, p] = wallCoords(w, f, x, y);
-        if (Math.abs(p) > h || s < o.offset || s >= o.offset + o.width) continue;
+        if (!inWallBand(g, w, p) || s < o.offset || s >= o.offset + o.width) continue;
         for (let k = 1; k <= nz - 2; k++) {
           const z = (k - 0.5) * dx;
           if (z < o.sill || z >= o.head) continue;

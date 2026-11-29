@@ -121,3 +121,16 @@ test('stability({wind: 5, fans: 3}): 5 m/s SW + 3 level-3 standing fans, 20 s: f
   expect(r.margin).toBe(6);
   expect(r.nonFinite).toBe(0);
 });
+
+test('stability at the app configuration: dx 0.125, margin 6, SW 2.5 m/s, all open, 20 s simulated: finite', async ({ page }) => {
+  test.setTimeout(600_000);
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.stability({ speed: 2.5, fromDeg: 225, seconds: 20, margin: 6, dx: 0.125 }));
+  console.log('stability(app config)', JSON.stringify(r));
+  expect(r.dx).toBe(0.125);
+  expect(r.margin).toBe(6);
+  expect(r.simulatedS).toBeGreaterThanOrEqual(20 - 1e-6);
+  expect(r.nonFinite).toBe(0);
+  expect(Number.isFinite(r.maxIndoorSpeedMs)).toBe(true);
+  expect(r.maxSpeedMs).toBeLessThan(15);
+});

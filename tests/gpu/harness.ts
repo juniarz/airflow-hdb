@@ -58,12 +58,12 @@ interface FlatSim {
   solver: LbmSolver;
 }
 
-/** Real flat at 10 cm with Smagorinsky on; wind boundaries assigned for `fromDeg` and wind set to `speed` m/s. */
-async function flatSim(speed: number, fromDeg: number, allOpen = false, margin = 3): Promise<FlatSim> {
+/** Real flat at `dx` (default 10 cm) with Smagorinsky on; wind boundaries assigned for `fromDeg` and wind set to `speed` m/s. */
+async function flatSim(speed: number, fromDeg: number, allOpen = false, margin = 3, dx = 0.1): Promise<FlatSim> {
   const device = await getDevice();
   const plan = validateFloorplan(raw);
-  const grid = voxelize(plan, 0.1, margin);
-  const units = makeUnits(0.1);
+  const grid = voxelize(plan, dx, margin);
+  const units = makeUnits(dx);
   const solver = await LbmSolver.create(device, grid, { units, ...overrides });
   if (allOpen) {
     plan.openings.forEach((op, o) => {
@@ -290,23 +290,31 @@ window.gpuTests = {
     return { cells: fluid.length, maxRhoError, rhoMin };
   },
 
-  async stability(opts: { speed: number; fromDeg: number; steps: number; fans?: number; margin?: number }) {
+  async stability(opts: { speed: number; fromDeg: number; steps?: number; seconds?: number; fans?: number; margin?: number; dx?: number }) {
     const margin = opts.margin ?? 3;
-    const { device, plan, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg, true, margin);
+    const { device, plan, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg, true, margin, opts.dx ?? 0.1);
+    const steps = opts.steps ?? Math.round((opts.seconds ?? 0) / units.dt);
     const fanRooms = ['living_dining', 'main_bed', 'bed2'].slice(0, opts.fans ?? 0);
     const fans = fanRooms.map((room) => placeStanding(grid, plan, room, 0).fan); // level 3, +x or -x
     solver.setFans(fans.map((f) => fanToGpu(f, grid)));
     await device.queue.onSubmittedWorkDone();
     const t0 = performance.now();
-    await run(device, solver, opts.steps);
+    await run(device, solver, steps);
     const elapsedMs = performance.now() - t0;
-    const r = scan(grid, await solver.readField());
-    const simulatedS = opts.steps * units.dt;
+    const field = await solver.readField();
+    const r = scan(grid, field);
+    let maxIndoorU = 0;
+    for (let c = 0; c < grid.cellType.length; c++) {
+      if (grid.cellType[c] !== CellType.FLUID || grid.roomId[c] === 0) continue;
+      maxIndoorU = Math.max(maxIndoorU, Math.hypot(field[4 * c], field[4 * c + 1], field[4 * c + 2]));
+    }
+    const simulatedS = steps * units.dt;
     return {
-      t: solver.t, fans: fans.length, margin, nx: grid.nx, ny: grid.ny, nz: grid.nz,
+      t: solver.t, steps, dx: grid.dx, fans: fans.length, margin, nx: grid.nx, ny: grid.ny, nz: grid.nz,
       nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale,
+      maxIndoorSpeedMs: r.nonFinite ? Infinity : maxIndoorU * units.uScale,
       elapsedMs, simulatedS, realTimeFactor: simulatedS / (elapsedMs / 1000),
-      mlups: (grid.cellType.length * opts.steps) / (elapsedMs * 1000),
+      mlups: (grid.cellType.length * steps) / (elapsedMs * 1000),
     };
   },
 
