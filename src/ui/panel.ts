@@ -4,7 +4,8 @@ import { h } from './dom';
 import { createCompass } from './compass';
 import { createOpeningsList } from './openings';
 import { createSimControls } from './simControls';
-import { ACH_CAVEAT, createStatsTable } from './statsTable';
+import { ACH_2D_NOTE, ACH_CAVEAT, createStatsTable } from './statsTable';
+import { PERF_Z2D, type SimMode } from '../config';
 import { createFansPanel, type FansPanel } from './fansPanel';
 import { createFurniturePanel, type FurniturePanel } from './furniturePanel';
 import type { FanKind } from '../sim/fans';
@@ -35,6 +36,10 @@ export interface PanelHandlers {
   onSaveSlot(slot: SlotName): void;
   onLoadSlot(slot: SlotName): void;
   onSwapSlots(): void;
+  /** The 2D | 3D switch at the top of the panel. */
+  onMode(mode: SimMode): void;
+  /** The 2D plan height (0.5 / 1.1 / 1.6 m), used in 2D mode. */
+  onZ2d(z: (typeof PERF_Z2D)[number]): void;
 }
 
 export type SmokeMode = 'off' | 'everywhere' | 'opening';
@@ -50,6 +55,11 @@ export interface Panel {
   setSelectedBlock: FurniturePanel['setSelected'];
   /** Which slots hold a scenario: enables Load and Swap. */
   setSlots(filled: Record<SlotName, boolean>): void;
+  /**
+   * Shows the mode: the switch, the 2D height select (2D only), the 3D slice-height section (3D only),
+   * the stats columns and note, and the ceiling fans' "not simulated in 2D".
+   */
+  setMode(mode: SimMode, z2d: number): void;
 }
 
 export const SLICE_PRESETS = [0.5, 1.1, 1.6] as const;
@@ -162,7 +172,24 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     h('div', { className: 'row' }, loadA, loadB, swapBtn),
   );
 
-  root.append(section('Simulation', sim.el), wind, openings, fans.el, furniture.el, scenarios, slice, smoke, arrowSec, coolSec, section('Rooms (1.1 m)', stats.el, h('p', { id: 'ach-note', className: 'note', text: ACH_CAVEAT })));
+  // Mode: 2D | 3D, and the 2D plan height
+  const modeBtn = (m: SimMode) => {
+    const b = h('button', { id: `mode-${m}`, text: m.toUpperCase() });
+    b.addEventListener('click', () => on.onMode(m));
+    return b;
+  };
+  const mode2d = modeBtn('2d'), mode3d = modeBtn('3d');
+  const z2dSel = h('select', { id: 'z2d' }, ...PERF_Z2D.map((z) => h('option', { value: String(z), text: `${z} m` })));
+  z2dSel.addEventListener('change', () => on.onZ2d(Number(z2dSel.value) as (typeof PERF_Z2D)[number]));
+  const z2dRow = h('div', { className: 'row', id: 'z2d-row' }, h('label', { htmlFor: 'z2d' }, 'Height '), z2dSel);
+  const modeSec = h('section', { id: 'mode-sec' }, h('h2', { text: 'Mode' }), h('div', { className: 'row' }, mode2d, mode3d), z2dRow);
+  const simSec = section('Simulation', sim.el);
+  simSec.id = 'sim-sec';
+  const roomsTitle = h('h2', { text: 'Rooms (1.1 m)' });
+  const achNote = h('p', { id: 'ach-note', className: 'note', text: ACH_CAVEAT });
+  const rooms = h('section', {}, roomsTitle, stats.el, achNote);
+
+  root.append(modeSec, simSec, wind, openings, fans.el, furniture.el, scenarios, slice, smoke, arrowSec, coolSec, rooms);
 
   const panel: Panel = {
     sync(s) {
@@ -181,6 +208,17 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     setSelectedFan: (id) => fans.setSelected(id),
     setPlacingBlock: (p) => furniture.setPlacing(p),
     setSelectedBlock: (id) => furniture.setSelected(id),
+    setMode(m, z2d) {
+      mode2d.classList.toggle('on', m === '2d');
+      mode3d.classList.toggle('on', m === '3d');
+      z2dRow.hidden = m !== '2d';
+      z2dSel.value = String(z2d);
+      slice.hidden = m === '2d'; // in 2D the slice is the whole plane at the 2D height
+      stats.setMode(m);
+      roomsTitle.textContent = `Rooms (${m === '2d' ? z2d : 1.1} m)`;
+      achNote.textContent = m === '2d' ? ACH_2D_NOTE : ACH_CAVEAT;
+      fans.setMode(m);
+    },
     setSlots: (f) => {
       loadA.disabled = !f.A;
       loadB.disabled = !f.B;
@@ -188,6 +226,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     },
   };
   panel.setSlots({ A: false, B: false });
+  panel.setMode('3d', 1.1);
   panel.sync(initial);
   return panel;
 }

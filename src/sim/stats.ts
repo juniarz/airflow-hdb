@@ -101,6 +101,11 @@ export function heightToK(g: Grid, z: number): number {
   return Math.min(g.nz - 2, Math.max(1, Math.round(z / g.dx + 0.5)));
 }
 
+/** Row to read for a slice at height z: heightToK in 3D; the one layer (0) of a 2D grid (nz = 1), whatever z. */
+export function sliceRow(g: Grid, z: number): number {
+  return g.nz === 1 ? 0 : heightToK(g, z);
+}
+
 /**
  * Open boundary between two rooms with no Opening (e.g. kitchen / living). `a[n]`, `b[n]` are the two
  * cells of face n (a in room index `roomA`, b in `roomB`); the face normal is the unit step a -> b, so

@@ -27,8 +27,9 @@ export function canPlaceFan(kind: FanKind, at: [number, number], plan: Floorplan
   }
   const i = Math.floor((hub[0] + g.margin) / g.dx);
   const j = Math.floor((hub[1] + g.margin) / g.dx);
-  // cellCenter puts cell k at height (k - 0.5) dx, so cell k spans [(k - 1) dx, k dx)
-  const k = Math.floor(hubHeight(kind) / g.dx) + 1;
+  // cellCenter puts cell k at height (k - 0.5) dx, so cell k spans [(k - 1) dx, k dx); a 2D grid
+  // (nz = 1) has its one layer at the plan height, so the hub is tested there
+  const k = g.nz === 1 ? 0 : Math.floor(hubHeight(kind) / g.dx) + 1;
   if (i < 0 || i >= g.nx || j < 0 || j >= g.ny || k < 0 || k >= g.nz) return { ok: false, reason: 'Place the fan inside the flat.' };
   const c = idx(g, i, j, k);
   if (g.roomId[c] === 0) return { ok: false, reason: 'Place the fan inside the flat.' };

@@ -40,3 +40,8 @@
 #panel select:disabled { color: #8a93a3; }
 #panel .hint { font-size: 11px; color: #5b6474; }
 #perf-busy { color: #2563eb; }
+#mode-sec .row button { min-width: 44px; }
+.fan-row .fan-2d-note { display: none; }
+.fan-row.not-2d { opacity: 0.55; }
+.fan-row.not-2d .fan-2d-note { display: block; }
+#panel [hidden] { display: none !important; }

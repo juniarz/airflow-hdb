@@ -41,7 +41,7 @@ const NONE: u32 = 0xffffffffu;
 // Segment fans, cell units; layout in src/sim2d/fans2d.ts (FANS2D_BYTES, packFans2d):
 // seg[2k] = (center.xy, halfLength, force), seg[2k+1] = (normal.xy, 0, 0).
 const MAX_FANS: u32 = 16u;
-const FAN_U_CAP: f32 = 0.15; // no fan force where the pre-force lattice |u| exceeds this
+const FAN_U_CAP: f32 = 0.075; // no fan force where the pre-force lattice |u| exceeds this: 7.5 m/s, as 3D (0.15 at uMaxLat 0.1), at U_MAX_LAT_2D 0.05
 struct Fans {
   count: u32,
   pad0: u32,

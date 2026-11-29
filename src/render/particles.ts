@@ -3,8 +3,7 @@ import {
 } from 'three/webgpu';
 import { float, instancedBufferAttribute, mix, positionLocal, vec3 } from 'three/tsl';
 import { CellType, openingCells, type Grid } from '../plan/voxelize';
-import type { LbmSolver } from '../sim/lbm';
-import { makeUnits } from '../sim/units';
+import { unitsFor } from '../sim/active';
 import type { SceneHandles } from './scene';
 import { STOPS } from './slice';
 
@@ -77,10 +76,11 @@ fn cellIndex(i: u32, j: u32, k: u32) -> u32 { return i + P.nx * (j + P.ny * k); 
 fn cellType(c: u32) -> u32 { return (types[c >> 2u] >> ((c & 3u) * 8u)) & 0xffu; }
 fn u(i: u32, j: u32, k: u32) -> vec3f { return field[cellIndex(i, j, k)].xyz; }
 
-// Trilinear velocity at p (cell units: cell (i,j,k) spans [i, i+1), centre i + 0.5).
+// Trilinear velocity at p (cell units: cell (i,j,k) spans [i, i+1), centre i + 0.5). On a one-layer
+// (2D) grid the upper clamp is max(.., 0) = 0 in z, so it is bilinear on k = 0 and particles stay flat.
 fn sampleU(p: vec3f) -> vec3f {
   let n = vec3f(f32(P.nx), f32(P.ny), f32(P.nz));
-  let f = clamp(p - vec3f(0.5), vec3f(0.0), n - vec3f(1.001));
+  let f = clamp(p - vec3f(0.5), vec3f(0.0), max(n - vec3f(1.001), vec3f(0.0)));
   let b = floor(f);
   let t = f - b;
   let i0 = vec3u(b);
@@ -152,16 +152,25 @@ export interface Particles {
   dispose(): void;
 }
 
+/** The solver buffers and grid the particles read: LbmSolver, or LbmSolver2D on a one-layer grid. */
+export interface ParticleFlow {
+  readonly grid: Grid;
+  readonly fieldBuffer: GPUBuffer;
+  readonly typesBuffer: GPUBuffer;
+}
+
 /**
  * Smoke-streak particles advected on the GPU through the solver's field. Positions live in a Three
  * StorageInstancedBufferAttribute (vec4 x, y, z, age in cell units); after Three has created its
  * GPUBuffer on the first render (renderer.backend.get(attr).buffer), our own compute pass writes it.
  * Each particle draws as one instanced line segment from pos to pos - u·k, coloured by speed.
  */
-export function createParticles(h: SceneHandles, solver: LbmSolver, count = 20000): Particles {
+export function createParticles(h: SceneHandles, solver: ParticleFlow, count = 20000): Particles {
   const { device, renderer, scene } = h;
   const g = solver.grid;
-  const units = makeUnits(g.dx);
+  const units = unitsFor(g);
+  // 2D (nz = 1): streaks lie flat just above the plan plane at the grid's height
+  const flatY = g.nz === 1 ? ((g as Grid & { z?: number }).z ?? 1.1) + 0.04 : null;
   count = Math.max(0, Math.floor(count));
   // A zero-sized storage binding is invalid, so 0 particles still allocate one (dead, never drawn).
   const alloc = Math.max(1, count);
@@ -179,7 +188,7 @@ export function createParticles(h: SceneHandles, solver: LbmSolver, count = 2000
   const toWorld = (c: Node<'vec4'>) => {
     // cell units -> plan metres -> world (coords.ts: plan x -> x, height -> y, plan y -> +z)
     const p = c.xyz.mul(g.dx);
-    return vec3(p.x.sub(g.margin), p.z.sub(g.dx), p.y.sub(g.margin));
+    return vec3(p.x.sub(g.margin), flatY === null ? p.z.sub(g.dx) : float(flatY), p.y.sub(g.margin));
   };
   const head = toWorld(instancedBufferAttribute(posAttr, 'vec4' as const));
   const tl = toWorld(instancedBufferAttribute(tailAttr, 'vec4' as const));

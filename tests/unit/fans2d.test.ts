@@ -3,7 +3,8 @@ import raw from '../../src/plan/floorplan.json';
 import { validateFloorplan } from '../../src/plan/schema';
 import { makeFan, type Fan } from '../../src/sim/fans';
 import { rasterize2d } from '../../src/sim2d/rasterize2d';
-import { AIRCON_FORCE_2D, FANS2D_BYTES, FAN_FORCE_2D, fanToGpu2d, packFans2d, segmentCells } from '../../src/sim2d/fans2d';
+import { AIRCON_FORCE_2D, AIRCON_GAP_2D, FANS2D_BYTES, FAN_FORCE_2D, airconSourceCells2d, fanToGpu2d, packFans2d, segmentCells } from '../../src/sim2d/fans2d';
+import { CellType } from '../../src/plan/voxelize';
 import { spongeSigma2d } from '../../src/sim2d/lbm2d';
 
 const plan = validateFloorplan(raw);
@@ -57,6 +58,36 @@ describe('fanToGpu2d', () => {
     expect(Math.abs(s.normal[1])).toBeCloseTo(1, 9);
     const n = segmentCells(s).length;
     expect(s.force * n).toBeCloseTo(AIRCON_FORCE_2D[3] * Math.cos(Math.PI / 6) * 16, 10);
+  });
+
+  test('aircon: the segment sits AIRCON_GAP_2D in front of the first clear row off the wall face', () => {
+    // 0.29 m west of I-MB-B2 inside main_bed (as the 3D aircon e2e test); the face is at x = 3.187 - 0.055
+    for (const dx of [0.025, 0.05, 0.1]) {
+      const g2 = rasterize2d(plan, dx, 3, 0.5);
+      const f = { ...makeFan('aircon', [2.9, 2.0], plan), level: 2 as const };
+      const s = fanToGpu2d(f, g2)!;
+      const cells = segmentCells(s);
+      expect(cells.length).toBeGreaterThan(0);
+      expect(cells.every(([i, j]) => g2.cellType[i + g2.nx * j] === CellType.FLUID)).toBe(true);
+      expect(s.normal[0]).toBeCloseTo(-1, 9);
+      const faceX = 3.187 - 0.055;
+      const off = faceX - ((s.center[0] + 0.5) * dx - 3); // metres in front of the face
+      expect(off).toBeGreaterThanOrEqual(AIRCON_GAP_2D - 1e-9);
+      expect(off).toBeLessThanOrEqual(AIRCON_GAP_2D + dx + 1e-9);
+      // the hub keeps its 3D position: the segment is centred along the wall on it
+      expect((s.center[1] + 0.5) * dx - 3).toBeCloseTo(f.pos[1], 9);
+    }
+  });
+
+  test('aircon source cells: FLUID segment cells of running aircons only', () => {
+    const air = { ...makeFan('aircon', [2.9, 2.0], plan), level: 3 as const };
+    const n = segmentCells(fanToGpu2d(air, g)!).length;
+    expect(airconSourceCells2d([air], g, plan).length).toBe(n);
+    expect(airconSourceCells2d([{ ...air, level: 0 }], g, plan).length).toBe(0);
+    expect(airconSourceCells2d([{ ...makeFan('standing', [10.6, 4.5], plan), level: 3 }], g, plan).length).toBe(0);
+    const cells = airconSourceCells2d([air, air], g, plan);
+    expect(cells.length).toBe(n); // no duplicates
+    expect([...cells].every((c, k, a) => k === 0 || a[k - 1] < c)).toBe(true);
   });
 
   test('packFans2d layout', () => {

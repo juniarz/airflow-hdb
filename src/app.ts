@@ -1,17 +1,19 @@
 import raw from './plan/floorplan.json';
 import { validateFloorplan } from './plan/schema';
 import { CellType, idx, openingCells, voxelize, type Grid } from './plan/voxelize';
-import { cellTypeDiff, composeCellTypes } from './plan/compose';
+import { cellTypeDiff } from './plan/compose';
 import { MAX_BLOCKS, blockFromPreset, blockProblem, newBlockId, type Block } from './plan/furniture';
 import { Vector3 } from 'three/webgpu';
 import { planToWorld } from './render/coords';
 import { assignWindBoundaries, windVectorPlan } from './sim/boundaries';
 import { LbmSolver } from './sim/lbm';
 import {
-  buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, interfaceIndices, openingFlows, roomCool, roomStats, sampleIndices,
+  buildFluxSamples, buildInterfaceSamples, interfaceFlows, interfaceIndices, openingFlows, roomCool, roomStats, sampleIndices, sliceRow,
 } from './sim/stats';
-import { Tracer } from './sim/tracer';
 import { makeUnits, type Units } from './sim/units';
+import { createActiveSim, gridMode } from './sim/active';
+import { rasterize2d, type Grid2D } from './sim2d/rasterize2d';
+import { modeLabel, openingStrip2d } from './render/view2d';
 import { checkGpuSupport, chooseDx, gpuUnavailableReason, parseDxOverride } from './gpu';
 import { createScene } from './render/scene';
 import { createSlice } from './render/slice';
@@ -19,7 +21,7 @@ import { GpuPacer, StepClock } from './loop';
 import { createLabels } from './render/labels';
 import { createParticles } from './render/particles';
 import { createGlyphs } from './render/glyphs';
-import { fanToGpu, makeFan, type FanKind } from './sim/fans';
+import { makeFan, type FanKind } from './sim/fans';
 import { canPlaceFan, canPlaceWindowFan, dirToYawTilt, newFanId, showToast, yawToDir } from './ui/fans';
 import { createPanel, type SmokeMode } from './ui/panel';
 import {
@@ -98,8 +100,12 @@ async function main(): Promise<void> {
     if (!c.ok) throw new UserFacingError(c.reason);
     return grid;
   };
-  /** Grid for settings `s`, without benchmarking (null when Auto still has to be measured). Throws a UserFacingError if it does not fit. */
+  /**
+   * Grid for settings `s`, without benchmarking (null when 3D Auto still has to be measured): in 2D the plan
+   * slice at s.z2d with spacing s.res2d. Throws a UserFacingError if it does not fit.
+   */
   const plannedGrid = (s: PerfSettings): Grid | null => {
+    if (s.mode === '2d') return fitOrThrow(rasterize2d(plan, s.res2d, s.margin, s.z2d));
     const dx = s.resolution === 'auto' ? (rebench ? null : autoDx) : s.resolution;
     return dx === null ? null : fitOrThrow(voxelize(plan, dx, s.margin));
   };
@@ -124,9 +130,11 @@ async function main(): Promise<void> {
 
   // Everything below that depends on the grid is rebuilt by rebuild(); the device, renderer, camera and panel are kept.
   let g = plannedGrid(perf) ?? (await measureAuto(perf.margin));
-  let units = makeUnits(g.dx);
-  let solver = await LbmSolver.create(device, g, { units });
-  let tracer = await Tracer.create(device, g, solver, units);
+  // the one running simulation (3D, or 2D on a one-layer grid); units, solver and tracer are its parts
+  let active = await createActiveSim(device, plan, g);
+  let { units, solver, tracer } = active;
+  /** Height (m) the slice, glyphs and stats show: the slice height in 3D, the plan height in 2D. */
+  const viewZ = (): number => (gridMode(g) === '2d' ? (g as Grid2D).z : sliceZ);
 
   const canvas = $('view') as HTMLCanvasElement;
   const view = await createScene(canvas, plan, g, device);
@@ -161,7 +169,7 @@ async function main(): Promise<void> {
     composeWant = null;
     if (!want) return;
     lastCompose = performance.now();
-    const next = composeCellTypes(g, plan, want.open, want.furniture);
+    const next = active.compose(want.open, want.furniture);
     const { indices, types } = cellTypeDiff(g.cellType, next);
     if (indices.length === 0) return;
     g.cellType.set(next);
@@ -205,9 +213,7 @@ async function main(): Promise<void> {
     }
     if (next.fans !== appliedFans) {
       appliedFans = next.fans;
-      const gpuFans = next.fans.map((f) => fanToGpu(f, g));
-      solver.setFans(gpuFans);
-      tracer.setSources(gpuFans); // running aircon outlets release cool air
+      active.setFans(next.fans); // forcing, and running aircon outlets release cool air
       if (selectedFan !== null && !next.fans.some((f) => f.id === selectedFan)) selectedFan = null;
       view.setFans(next.fans, selectedFan);
     }
@@ -264,7 +270,7 @@ async function main(): Promise<void> {
   let rebuilding = false;
   let simBase = 0; // completed steps at the last reset
   let inFlightSteps = 0;
-  const labels = createLabels($('labels'), plan, view.camera);
+  const labels = createLabels($('labels'), plan, view);
   const setScenario = (next: Scenario): void => {
     // during a rebuild the solver is being replaced: the rebuild applies the latest scenario when it finishes
     if (!rebuilding) applyScenario(next, scenario);
@@ -302,6 +308,14 @@ async function main(): Promise<void> {
       if (on && lastSlice && !rebuilding) glyphs.update(lastSlice.data, lastSlice.z, units.uScale);
     },
     onCoolAir: (on) => { coolOn = on; },
+    onMode: (m) => {
+      if (perf.mode === m) return;
+      setPerf({ ...perf, mode: m }, 'mode');
+    },
+    onZ2d: (z) => {
+      if (perf.z2d === z) return;
+      setPerf({ ...perf, z2d: z }, 'height');
+    },
     onPlaceMode: (kind) => setPlacing(kind),
     onAddWindowFan: (openingId) => {
       const r = canPlaceWindowFan(openingId, plan, scenario.open, scenario.fans);
@@ -364,7 +378,10 @@ async function main(): Promise<void> {
       getScenario: () => scenario,
       applyScenario: (s: Scenario) => setScenario(s),
       setView: (v: 'top' | 'isoNE' | 'isoSW' | 'front') => view.setView(v),
-      /** Mean over the last `windowS` simulated seconds of exterior-opening flows (m3/s, + = into the flat) and room stats. */
+      /**
+       * Mean over the last `windowS` simulated seconds of exterior-opening flows (+ = into the flat; m³/s in 3D,
+       * m²/s per metre of height in 2D) and room stats.
+       */
       averaged: (windowS: number) => {
         if (devHistory.length === 0) return null;
         const tEnd = devHistory[devHistory.length - 1].t;
@@ -379,6 +396,15 @@ async function main(): Promise<void> {
         return { tEnd, samples: h.length, flows, rooms };
       },
       isOpeningVisualOpen: (id: string) => visualOpen.get(id),
+      /** How opening `id` is drawn: 'open', 'closed', or 'solid' (2D: closed at this height). */
+      openingVisual: (id: string) => view.openingLook(plan.openings.findIndex((op) => op.id === id)),
+      /** Plan [x, y] of opening `id`'s middle on its wall line. */
+      openingCenter: (id: string) => {
+        const op = plan.openings.find((o) => o.id === id);
+        return op ? openingStrip2d(plan, op).center : null;
+      },
+      /** Active camera kind and drawn wall cells. */
+      sceneInfo: () => view.info(),
       /** Client (CSS px) coordinates of a plan point (x, y, height), for driving real clicks. */
       planToClient: (x: number, y: number, z = 0) => {
         const r = canvas.getBoundingClientRect();
@@ -388,13 +414,13 @@ async function main(): Promise<void> {
       /** Speed (m/s) in the cell containing plan point (x, y, height). */
       speedAt: async (x: number, y: number, z: number) => {
         await rebuildChain; // never read a solver that is being replaced
-        const i = Math.floor((x + g.margin) / g.dx), j = Math.floor((y + g.margin) / g.dx), k = Math.floor(z / g.dx) + 1;
+        const i = Math.floor((x + g.margin) / g.dx), j = Math.floor((y + g.margin) / g.dx), k = g.nz === 1 ? 0 : Math.floor(z / g.dx) + 1;
         const c = await track(solver.readCells(new Uint32Array([idx(g, i, j, k)])));
         return Math.hypot(c[0], c[1], c[2]) * units.uScale;
       },
       /** Whether the cell containing plan point [x, y, height] is SOLID in the current cell types (what the solver has). */
       isCellSolid: ([x, y, z]: [number, number, number]) => {
-        const i = Math.floor((x + g.margin) / g.dx), j = Math.floor((y + g.margin) / g.dx), k = Math.floor(z / g.dx) + 1;
+        const i = Math.floor((x + g.margin) / g.dx), j = Math.floor((y + g.margin) / g.dx), k = g.nz === 1 ? 0 : Math.floor(z / g.dx) + 1;
         if (i < 0 || j < 0 || k < 0 || i >= g.nx || j >= g.ny || k >= g.nz) return false;
         return g.cellType[idx(g, i, j, k)] === CellType.SOLID;
       },
@@ -479,6 +505,12 @@ async function main(): Promise<void> {
     if (aiming) aimTo(ev);
     else if (blockDrag) dragBlock(ev);
   });
+  // 2D: hovering an opening that is solid at the plan height explains why ("closed at this height (sill 1.2 m)")
+  canvas.addEventListener('pointermove', (ev) => {
+    if (ev.buttons !== 0) return;
+    const tip = view.mode === '2d' ? view.openingTooltip(ev) ?? '' : '';
+    if (canvas.title !== tip) canvas.title = tip;
+  });
   const endAim = (): void => {
     if (blockDrag) {
       blockDrag = null;
@@ -536,7 +568,7 @@ async function main(): Promise<void> {
     const gather = new Uint32Array(fluxIdx.length + faceIdx.length);
     gather.set(fluxIdx, 0);
     gather.set(faceIdx, fluxIdx.length);
-    return { flux, face, nFlux: fluxIdx.length, gather, k: heightToK(grid, STATS_HEIGHT) };
+    return { flux, face, nFlux: fluxIdx.length, gather, k: sliceRow(grid, STATS_HEIGHT) };
   };
   let samples = makeSamples(g);
   const devHistory: { t: number; flows: Record<string, number>; rooms: ReturnType<typeof roomStats> }[] = [];
@@ -547,13 +579,16 @@ async function main(): Promise<void> {
     const [cellsData, sliceData, coolData] = await Promise.all([
       solver.readCells(sm.gather), solver.readSlice(sm.k), tr.active ? tr.readSlice(sm.k) : null,
     ]);
-    const flows = openingFlows(sm.flux, cellsData.subarray(0, 4 * sm.nFlux), units, g);
+    const flows = openingFlows(sm.flux, cellsData.subarray(0, 4 * sm.nFlux), units, grid);
+    const mode2d = gridMode(grid) === '2d';
+    // 2D: one layer, so a "flow" is m²/s per metre of height (ACH is hidden)
+    if (mode2d) for (let n = 0; n < flows.length; n++) flows[n] /= grid.dx;
     const faceFlow = interfaceFlows(sm.face, cellsData.subarray(4 * sm.nFlux), units);
-    const st = roomStats(plan, g, flows, sliceData, sm.k, units, sm.face, faceFlow);
+    const st = roomStats(plan, grid, flows, sliceData, sm.k, units, sm.face, faceFlow);
     const cool = coolData ? roomCool(plan, grid, coolData, sm.k) : null;
     lastCool = cool;
     panel.setStats(st, cool);
-    labels.update(st, airconOn() ? cool : null);
+    labels.update(st, airconOn() ? cool : null, mode2d);
     if (import.meta.env.DEV) {
       // dev hook history: flows by opening id, positive = INTO the flat for exterior openings
       const byId: Record<string, number> = {};
@@ -600,8 +635,14 @@ async function main(): Promise<void> {
   // ---------------------------------------------------------------------------------------------
   // Performance settings and the single rebuild path (also used by the 2D/3D switch later).
   // ---------------------------------------------------------------------------------------------
-  const effective = () => ({ dx: g.dx, margin: g.margin, particles: particles.count });
+  const effective = () => ({
+    dx: g.dx, margin: g.margin, particles: particles.count, mode: gridMode(g), z: gridMode(g) === '2d' ? (g as Grid2D).z : null,
+  });
   const showEffective = (): void => {
+    const mode = gridMode(g);
+    $('mode').textContent = modeLabel(mode, g.dx, mode === '2d' ? (g as Grid2D).z : 0);
+    panel.setMode(mode, mode === '2d' ? (g as Grid2D).z : perf.z2d);
+    perfPanel.setMode(mode);
     $('dx').textContent = dxLabel(g.dx);
     $('margin').textContent = `${g.margin} m`;
     $('nparticles').textContent = String(particles.count);
@@ -627,8 +668,10 @@ async function main(): Promise<void> {
    */
   const rebuildOnce = async (reason: string): Promise<void> => {
     const want = perf;
-    const gridChange = want.margin !== g.margin
-      || (want.resolution === 'auto' ? rebench || autoDx !== g.dx : want.resolution !== g.dx);
+    const mode = gridMode(g);
+    const gridChange = want.mode !== mode || want.margin !== g.margin || (want.mode === '2d'
+      ? want.res2d !== g.dx || want.z2d !== (g as Grid2D).z
+      : want.resolution === 'auto' ? rebench || autoDx !== g.dx : want.resolution !== g.dx);
     const particleChange = want.particles !== particles.count;
     if (!gridChange && !particleChange) return;
 
@@ -641,8 +684,9 @@ async function main(): Promise<void> {
         if (!(e instanceof UserFacingError)) throw e;
         showToast(e.message);
         // back to what is in effect (Auto stays Auto if the current grid came from it)
-        const res = want.resolution === 'auto' && autoDx === g.dx ? 'auto' : (g.dx as Resolution3d);
-        perf = { ...want, resolution: res, margin: g.margin as PerfSettings['margin'] };
+        perf = { ...want, margin: g.margin as PerfSettings['margin'], mode };
+        if (mode === '2d') perf = { ...perf, res2d: g.dx as PerfSettings['res2d'], z2d: (g as Grid2D).z as PerfSettings['z2d'] };
+        else perf = { ...perf, resolution: want.resolution === 'auto' && autoDx === g.dx ? 'auto' : (g.dx as Resolution3d) };
         perfPanel.sync(perf);
         scheduleHash();
         return;
@@ -651,7 +695,8 @@ async function main(): Promise<void> {
 
     // 1. pause
     rebuilding = true;
-    console.info(`rebuild (${reason}): ${gridChange ? `grid ${String(want.resolution)} / ${want.margin} m, ` : ''}${want.particles} particles`);
+    const gridText = want.mode === '2d' ? `2D ${want.res2d} / z ${want.z2d}` : `${String(want.resolution)}`;
+    console.info(`rebuild (${reason}): ${gridChange ? `grid ${gridText} / ${want.margin} m, ` : ''}${want.particles} particles`);
     // 2. wait until no batches or readbacks are in flight
     await idle();
     if (!gridChange) {
@@ -670,16 +715,14 @@ async function main(): Promise<void> {
     particles.dispose();
     glyphs.dispose();
     slice.dispose();
-    tracer.destroy();
-    solver.destroy();
-    // 4. voxelize at the new dx and margin (benchmarking Auto if it has to be measured)
+    active.destroy(); // tracer and solver
+    // 4. voxelize at the new dx and margin (benchmarking Auto if it has to be measured), or rasterize the 2D plan
     if (!next) next = await measureAuto(want.margin);
-    else await status(`Building the ${dxLabel(next.dx)} grid…`);
+    else await status(`Building the ${want.mode === '2d' ? '2D ' : ''}${dxLabel(next.dx)} grid…`);
     g = next;
-    units = makeUnits(g.dx);
-    // 5. new solver and scene geometry
-    solver = await LbmSolver.create(device, g, { units });
-    tracer = await Tracer.create(device, g, solver, units); // starts clean, like the solver
+    // 5. new solver and tracer (both start clean) and scene geometry; the view switches camera with the mode
+    active = await createActiveSim(device, plan, g);
+    ({ units, solver, tracer } = active);
     lastCool = null;
     view.setGrid(g);
     slice = createSlice(view.scene, g);
@@ -735,18 +778,20 @@ async function main(): Promise<void> {
     return rebuildChain;
   };
 
-  const perfPanel = createPerfPanel(perf, (next) => {
+  /** New requested settings from the perf panel or the mode switch: stored in `p=`, then rebuilt as needed. */
+  function setPerf(next: PerfSettings, reason: string): void {
     // picking Auto again re-measures; any other resolution cancels a pending measurement
     if (next.resolution !== 'auto') rebench = false;
     else if (perf.resolution !== 'auto') rebench = true;
     perf = next;
     perfPanel.sync(perf);
     scheduleHash();
-    void rebuild('settings');
-  });
+    void rebuild(reason);
+  }
+  const perfPanel = createPerfPanel(perf, (next) => setPerf(next, 'settings'));
   // after the Simulation section
   const panelRoot = $('panel');
-  panelRoot.insertBefore(perfPanel.el, panelRoot.children[1] ?? null);
+  panelRoot.insertBefore(perfPanel.el, $('sim-sec').nextSibling);
   perfPanel.setAutoDx(autoDx);
   perfPanel.sync(perf);
   showEffective();
@@ -798,7 +843,7 @@ async function main(): Promise<void> {
       if (!reading && now - lastRead >= SLICE_READ_MS) {
         reading = true;
         lastRead = now;
-        const sl = slice, gl = glyphs, k = sl.k, z = sliceZ, uScale = units.uScale;
+        const sl = slice, gl = glyphs, k = sl.k, z = viewZ(), uScale = units.uScale;
         track(Promise.all([solver.readSlice(k), coolOn ? tracer.readSlice(k) : null])
           .then(([data, cool]) => {
             if (sl.k !== k) return;

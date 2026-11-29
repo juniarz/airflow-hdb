@@ -1,4 +1,4 @@
-import type { PerspectiveCamera } from 'three/webgpu';
+import type { Camera } from 'three/webgpu';
 import { Vector3 } from 'three/webgpu';
 import type { Floorplan, Vec2 } from '../plan/schema';
 import type { RoomStat } from '../sim/stats';
@@ -19,14 +19,17 @@ export function polygonCentroid(p: Vec2[]): Vec2 {
 }
 
 export interface Labels {
-  /** `cool`: Cool % per room id, shown as " · 42% cool" (pass it only while some aircon is on). */
-  update(stats: RoomStat[], cool?: Record<string, number> | null): void;
+  /**
+   * `cool`: Cool % per room id, shown as " · 42% cool" (pass it only while some aircon is on). In 2D
+   * (`mode2d`) the label shows the mean speed instead of ACH and the rating.
+   */
+  update(stats: RoomStat[], cool?: Record<string, number> | null, mode2d?: boolean): void;
   /** Reproject every label through the camera; call each frame. */
   frame(): void;
 }
 
-/** One DOM label per room in `overlay`: name, rounded ACH, rating (tinted by class rate-*). */
-export function createLabels(overlay: HTMLElement, plan: Floorplan, camera: PerspectiveCamera): Labels {
+/** One DOM label per room in `overlay`: name, rounded ACH, rating (tinted by class rate-*). `view.camera` is read every frame (2D/3D switch). */
+export function createLabels(overlay: HTMLElement, plan: Floorplan, view: { readonly camera: Camera }): Labels {
   const v = new Vector3();
   const items = plan.rooms.map((r) => {
     const el = document.createElement('div');
@@ -41,19 +44,20 @@ export function createLabels(overlay: HTMLElement, plan: Floorplan, camera: Pers
     return { el, info, pos: planToWorld([cx, cy, LABEL_HEIGHT]) };
   });
   return {
-    update(stats, cool) {
+    update(stats, cool, mode2d = false) {
       stats.forEach((s, i) => {
         const it = items[i];
         if (!it) return;
         const c = cool?.[s.roomId];
-        it.info.textContent = `${Math.round(s.ach)} ACH · ${s.rating}${c === undefined ? '' : ` · ${Math.round(c)}% cool`}`;
-        it.el.className = `room-label rate-${s.rating}`;
+        const cs = c === undefined ? '' : ` · ${Math.round(c)}% cool`;
+        it.info.textContent = mode2d ? `${s.meanSpeed.toFixed(2)} m/s${cs}` : `${Math.round(s.ach)} ACH · ${s.rating}${cs}`;
+        it.el.className = mode2d ? 'room-label' : `room-label rate-${s.rating}`;
       });
     },
     frame() {
       const w = overlay.clientWidth, hgt = overlay.clientHeight;
       for (const it of items) {
-        v.set(...it.pos).project(camera);
+        v.set(...it.pos).project(view.camera);
         const visible = v.z > -1 && v.z < 1;
         it.el.style.display = visible ? '' : 'none';
         if (visible) it.el.style.transform = `translate(-50%, -50%) translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * hgt}px)`;

@@ -334,6 +334,12 @@ export class LbmSolver2D {
     return this.readRange(this.fieldBuffer, 0, this.n * 16);
   }
 
+  /** As LbmSolver.readSlice: the one layer (k must be 0), nx·ny vec4 (ux, uy, 0, rho). */
+  readSlice(k: number): Promise<Float32Array> {
+    if (k !== 0) throw new RangeError(`slice ${k} outside 0..0 (2D grid)`);
+    return this.readField();
+  }
+
   async readCells(indices: Uint32Array): Promise<Float32Array> {
     if (indices.length === 0) return new Float32Array(0);
     const d = this.device;

@@ -1,6 +1,6 @@
 import {
   PARTICLES_MAX, PARTICLES_STEP, PERF_MARGINS, PERF_PRESETS, PERF_RES2D, PERF_RESOLUTIONS, activePreset, dxLabel,
-  type PerfPresetName, type PerfSettings,
+  type PerfPresetName, type PerfSettings, type SimMode,
 } from '../config';
 import { h } from './dom';
 
@@ -12,13 +12,15 @@ export interface PerfPanel {
   setAutoDx(dx: number | null): void;
   /** A rebuild is running (or queued): shows a note. Controls stay usable; a change made now is queued. */
   setBusy(busy: boolean): void;
+  /** The 2D resolution select is live only in 2D mode. */
+  setMode(mode: SimMode): void;
 }
 
 const PRESET_LABEL: Record<PerfPresetName, string> = { low: 'Low', medium: 'Medium', high: 'High' };
 
 /**
  * Performance section: Low / Medium / High presets (each sets all four fields), resolution, margin,
- * particle count and the 2D resolution (disabled until 2D mode exists). Every change calls `onChange`
+ * particle count and the 2D resolution (enabled in 2D mode, see setMode). Every change calls `onChange`
  * with the complete new settings; the app decides what to rebuild.
  */
 export function createPerfPanel(initial: PerfSettings, onChange: (next: PerfSettings) => void): PerfPanel {
@@ -28,7 +30,7 @@ export function createPerfPanel(initial: PerfSettings, onChange: (next: PerfSett
   const presetText = h('span', { id: 'perf-preset' });
   const presetBtns = (Object.keys(PERF_PRESETS) as PerfPresetName[]).map((name) => {
     const b = h('button', { id: `perf-${name}`, text: PRESET_LABEL[name] });
-    b.addEventListener('click', () => emit({ ...PERF_PRESETS[name] }));
+    b.addEventListener('click', () => emit({ ...cur, ...PERF_PRESETS[name] })); // the mode and 2D height are kept
     return { name, b };
   });
 
@@ -54,6 +56,7 @@ export function createPerfPanel(initial: PerfSettings, onChange: (next: PerfSett
   const res2d = h('select', { id: 'perf-res2d', disabled: true }, ...PERF_RES2D.map((d) => h('option', { value: String(d), text: dxLabel(d) })));
   res2d.addEventListener('change', () => emit({ ...cur, res2d: Number(res2d.value) as PerfSettings['res2d'] }));
   const busyNote = h('div', { id: 'perf-busy', className: 'note' });
+  const res2dNote = h('span', { id: 'perf-res2d-note', className: 'hint', text: 'used in 2D mode' });
 
   const el = h('section', { id: 'perf' },
     h('h2', { text: 'Performance' }),
@@ -62,7 +65,7 @@ export function createPerfPanel(initial: PerfSettings, onChange: (next: PerfSett
     h('div', { className: 'row' }, 'Margin ', ...marginBtns.map((x) => x.b)),
     h('div', { className: 'row' }, 'Particles ', partVal),
     part,
-    h('div', { className: 'row' }, h('label', { htmlFor: 'perf-res2d' }, '2D resolution '), res2d, h('span', { id: 'perf-res2d-note', className: 'hint', text: 'used in 2D mode' })),
+    h('div', { className: 'row' }, h('label', { htmlFor: 'perf-res2d' }, '2D resolution '), res2d, res2dNote),
     busyNote,
   );
 
@@ -84,6 +87,10 @@ export function createPerfPanel(initial: PerfSettings, onChange: (next: PerfSett
     },
     setBusy(busy) {
       busyNote.textContent = busy ? 'Rebuilding the grid…' : '';
+    },
+    setMode(mode) {
+      res2d.disabled = mode !== '2d';
+      res2dNote.textContent = mode === '2d' ? '' : 'used in 2D mode';
     },
   };
 }

@@ -26,6 +26,7 @@ prints. Accept the one-time self-signed certificate warning (Advanced, then proc
 
 ## Controls
 
+- **Mode**: **2D** or **3D** at the top of the panel. See [2D mode](#2d-mode).
 - **Simulation**: pause/play, reset, simulation speed.
 - **Wind**: drag the compass dial for direction, slider for speed (0 to 5 m/s), or the SW / NE / Calm presets.
 - **Openings**: tick windows and doors open or closed, or use All open / All closed / Night. Clicking an opening in the 3D view toggles it too.
@@ -60,7 +61,33 @@ The **Performance** section trades accuracy for speed:
   re-allocates the smoke particles.
 - The HUD shows the grid spacing, margin and particle count in effect.
 - `?dx=0.1`, `0.125`, `0.15` or `0.2` in the URL query overrides the resolution at start-up.
-- The 2D resolution control is disabled until 2D mode exists.
+- The **2D resolution** (2.5, 5 or 10 cm; default 5 cm) is used in 2D mode and is disabled in 3D.
+
+## 2D mode
+
+**2D** at the top of the panel swaps the 3D solver for a fast 2D one (D2Q9) on a top-down plan of
+the flat at one height. Only one solver runs at a time; switching rebuilds it (a second or two) and
+keeps the scenario and the performance settings. The mode and the height are saved in the URL with
+the performance settings (`p=a.6.20.50.2.11` is Auto / 6 m / 20k / 5 cm, 2D at 1.1 m), so a reload comes back in 2D.
+
+- **Height**: 0.5, 1.1 (default) or 1.6 m, chosen next to the switch; changing it rebuilds the 2D
+  grid. A window is open in 2D only when the height is inside its sill-to-head band: at 1.1 m the
+  yard windows (sill 1.2 m) and the bathroom windows (sill 1.6 m) are solid. Such an opening is
+  drawn grey, and hovering it says why ("closed at this height (sill 1.2 m)"); clicking it still
+  toggles its open state for 3D.
+- **View**: an orthographic top-down camera. Drag to pan, scroll to zoom; there is no orbit. Walls
+  are dark cells, openings are green (open) or red (closed) strips that toggle on click, and the
+  speed slice fills the plane.
+- **Fans and furniture**: standing and window fans and aircons push air along a line across their
+  horizontal direction; ceiling fans are not simulated in 2D (their row is greyed). Furniture that
+  reaches the chosen height is solid and drawn as a wood rectangle; lower or higher pieces are
+  faint and do not block air. Both can be dragged as in 3D.
+- **Smoke, arrows and cool air** work as in 3D, flat on the plane.
+- **Rooms** shows mean speed and Cool % at the 2D height only: a plan slice has no volume flow, so
+  ACH and the rating are hidden ("ACH needs 3D").
+- At 5 cm and a 6 m margin the 2D solver needs about 420 MLUPS for real time; the app ran at real
+  time on an Apple Silicon Mac (the solver alone reached about 1 040 MLUPS, 2.5x real time).
+- See [docs/results.md](docs/results.md#2d-mode) for what 2D cannot show.
 
 ## Furniture
 

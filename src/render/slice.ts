@@ -3,7 +3,7 @@ import {
   UnsignedByteType, type Scene,
 } from 'three/webgpu';
 import { CellType, type Grid } from '../plan/voxelize';
-import { heightToK } from '../sim/stats';
+import { sliceRow } from '../sim/stats';
 
 type RGB = [number, number, number];
 
@@ -57,7 +57,8 @@ export interface Slice {
 
 /**
  * Horizontal speed slice over the whole domain, one texel per cell column. World mapping (coords.ts):
- * plan x -> three x, plan y -> three +z, height -> three y. SOLID cells are drawn grey.
+ * plan x -> three x, plan y -> three +z, height -> three y. SOLID cells are drawn grey. On a 2D grid
+ * (nz = 1) it is the whole plane: row 0, drawn at the grid's height, and setHeight does nothing.
  */
 export function createSlice(scene: Scene, g: Grid): Slice {
   const { nx, ny, dx, margin } = g;
@@ -78,7 +79,8 @@ export function createSlice(scene: Scene, g: Grid): Slice {
   mesh.renderOrder = 1;
   scene.add(mesh);
 
-  let k = heightToK(g, 1.1);
+  const planeZ = g.nz === 1 ? (g as Grid & { z?: number }).z ?? 1.1 : null;
+  let k = sliceRow(g, 1.1);
   const plane = nx * ny;
   const paint = (c: number, rgb: RGB) => {
     pixels[4 * c] = Math.round(rgb[0] * 255);
@@ -87,7 +89,7 @@ export function createSlice(scene: Scene, g: Grid): Slice {
     pixels[4 * c + 3] = 255;
   };
   const place = () => {
-    mesh.position.y = (k - 0.5) * dx; // cell-centre height of row k
+    mesh.position.y = planeZ ?? (k - 0.5) * dx; // cell-centre height of row k
   };
   place();
   for (let c = 0; c < plane; c++) paint(c, g.cellType[c + k * plane] === CellType.SOLID ? SOLID_RGB : speedColor(0));
@@ -104,7 +106,7 @@ export function createSlice(scene: Scene, g: Grid): Slice {
       tex.dispose();
     },
     setHeight(z: number) {
-      k = heightToK(g, z);
+      k = sliceRow(g, z);
       place();
     },
     update(data: Float32Array, uScale: number, cool?: Float32Array | null) {

@@ -1,7 +1,7 @@
 import {
   BoxGeometry, Color, ConeGeometry, CylinderGeometry, Group, HemisphereLight, DirectionalLight, InstancedMesh, Matrix4, Mesh,
   MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, Plane, PlaneGeometry, Quaternion, Raycaster, Scene, SphereGeometry,
-  Vector2, Vector3, WebGPURenderer, type Material,
+  Vector2, Vector3, WebGPURenderer, type Material, type OrthographicCamera,
 } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Floorplan } from '../plan/schema';
@@ -10,6 +10,10 @@ import { windVectorPlan } from '../sim/boundaries';
 import type { Fan } from '../sim/fans';
 import type { Block } from '../plan/furniture';
 import { planToWorld, worldToPlan } from './coords';
+import type { SimMode } from '../config';
+import { gridMode } from '../sim/active';
+import type { Grid2D } from '../sim2d/rasterize2d';
+import { buildBlock2d, buildGrid2d, createFans2d, createTopCamera, solidAtHeight, solidTooltip, type Grid2dMeshes, type OpeningLook } from './view2d';
 
 export type View = 'top' | 'isoNE' | 'isoSW' | 'front';
 
@@ -17,9 +21,20 @@ export interface SceneHandles {
   renderer: WebGPURenderer;
   device: GPUDevice;
   scene: Scene;
-  camera: PerspectiveCamera;
-  controls: OrbitControls;
+  /** The active camera: perspective (orbit) in 3D, orthographic top-down (pan and zoom) in 2D. */
+  readonly camera: PerspectiveCamera | OrthographicCamera;
+  /** The active camera's controls. */
+  readonly controls: OrbitControls;
+  /** 2D when the last setGrid grid has one layer. */
+  readonly mode: SimMode;
+  /** 3D camera presets; ignored in 2D (the plan view has no orbit). */
   setView(v: View): void;
+  /** How opening `o` is drawn: open (green), closed (red), or solid at the 2D height (grey; 3D: never). */
+  openingLook(o: number): OpeningLook;
+  /** In 2D, the tooltip for a solid-at-this-height opening under the pointer ("closed at this height (sill 1.2 m)"), else null. */
+  openingTooltip(ev: PointerEvent): string | null;
+  /** Dev/test: which camera is active and how many wall cells are drawn. */
+  info(): { camera: 'perspective' | 'orthographic'; wallCells: number };
   setOpeningVisual(o: number, open: boolean): void;
   /** Index into plan.openings of the opening under the pointer, or null. */
   pickOpening(ev: PointerEvent): number | null;
@@ -40,8 +55,10 @@ export interface SceneHandles {
   /** Renders one frame (call from the animation loop). */
   render(): void;
   /**
-   * Rebuilds the ground, wall and opening meshes for a new grid (renderer, camera and fans are kept).
-   * Opening colours restart at each opening's initiallyOpen; re-apply the scenario afterwards.
+   * Rebuilds the ground, wall and opening meshes for a new grid (renderer and fans are kept). A one-layer
+   * grid switches to the 2D view (flat cells, opening strips, top camera), a 3D grid back to the 3D view.
+   * Opening colours restart at each opening's initiallyOpen; re-apply the scenario (fans and furniture
+   * too: their meshes depend on the mode) afterwards.
    */
   setGrid(g: Grid): void;
 }
@@ -108,9 +125,8 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
   const b = planBounds(plan);
   const target = worldVec(b.cx, b.cy, 0);
 
-  /** Ground, wall and opening meshes for grid `g` (everything in the scene that depends on the grid). */
-  const buildGrid = (g: Grid) => {
-    // Ground under the whole domain, just below the floor so the slice and walls sit on it.
+  /** Ground under the whole domain, just below the floor so the slice and walls sit on it. */
+  const makeGround = (g: Grid) => {
     const ground = new Mesh(
       new PlaneGeometry(g.nx * g.dx, g.ny * g.dx),
       new MeshBasicMaterial({ color: 0xd9dde4 }),
@@ -118,6 +134,11 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
     ground.rotation.x = -Math.PI / 2;
     ground.position.set((g.nx * g.dx) / 2 - g.margin, -0.01, (g.ny * g.dx) / 2 - g.margin);
     scene.add(ground);
+    return ground;
+  };
+  /** 3D ground, wall and opening meshes for grid `g` (everything in the scene that depends on the grid). */
+  const buildGrid = (g: Grid) => {
+    const ground = makeGround(g);
 
     // Wall cells: SOLID, 1 <= k <= nz-2, not part of an opening (openings get their own mesh, so a
     // toggle only recolours). The flat's interior rows have no other SOLID cells, so this excludes the
@@ -176,35 +197,66 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.computeBoundingSphere();
     }
-    return { ground, walls, openings, cube, instancesOf, openingOf };
+    const openState = plan.openings.map((op) => op.initiallyOpen);
+    return { kind: '3d' as const, ground, walls, openings, cube, instancesOf, openingOf, wallCount: wallCells.length, openState };
   };
-  let grid = buildGrid(g0);
+  type GridMeshes = ReturnType<typeof buildGrid> | { kind: '2d'; ground: Mesh; m2: Grid2dMeshes; z: number };
+  const build = (g: Grid): GridMeshes => {
+    if (gridMode(g) === '3d') return buildGrid(g);
+    const z = (g as Grid2D).z;
+    return { kind: '2d', ground: makeGround(g), m2: buildGrid2d(scene, plan, g, z), z };
+  };
+  let grid: GridMeshes = build(g0);
+  let curGrid: Grid = g0;
   /** Replaces the grid meshes with ones for `g`; opening colours start at each opening's initiallyOpen. */
   const setGrid = (g: Grid) => {
-    for (const mesh of [grid.ground, grid.walls, grid.openings]) {
-      scene.remove(mesh);
-      (mesh.material as Material).dispose();
-    }
-    grid.walls.dispose();
-    grid.openings.dispose();
+    scene.remove(grid.ground);
+    (grid.ground.material as Material).dispose();
     grid.ground.geometry.dispose();
-    grid.cube.dispose();
-    grid = buildGrid(g);
+    if (grid.kind === '3d') {
+      for (const mesh of [grid.walls, grid.openings]) {
+        scene.remove(mesh);
+        (mesh.material as Material).dispose();
+      }
+      grid.walls.dispose();
+      grid.openings.dispose();
+      grid.cube.dispose();
+    } else {
+      grid.m2.dispose();
+    }
+    const was = grid.kind;
+    grid = build(g);
+    curGrid = g;
+    if (grid.kind !== was) useCamera(grid.kind);
+    if (grid.kind === '2d') top.frame(g, aspect());
   };
 
-  const camera = new PerspectiveCamera(45, 1, 0.1, 500);
-  const controls = new OrbitControls(camera, canvas);
-  controls.enableDamping = true;
-  controls.target.copy(target);
+  const camera3d = new PerspectiveCamera(45, 1, 0.1, 500);
+  const controls3d = new OrbitControls(camera3d, canvas);
+  controls3d.enableDamping = true;
+  controls3d.target.copy(target);
+  const top = createTopCamera(canvas);
+  let camera: PerspectiveCamera | OrthographicCamera = camera3d;
+  let controls: OrbitControls = controls3d;
+  const useCamera = (mode: SimMode) => {
+    camera = mode === '2d' ? top.camera : camera3d;
+    controls = mode === '2d' ? top.controls : controls3d;
+    controls3d.enabled = mode === '3d';
+    top.controls.enabled = mode === '2d';
+  };
+  const aspect = () => (canvas.clientWidth || window.innerWidth) / (canvas.clientHeight || window.innerHeight);
 
   const resize = () => {
     const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
+    camera3d.aspect = w / h;
+    camera3d.updateProjectionMatrix();
+    top.resize(w / h);
   };
   resize();
   window.addEventListener('resize', resize);
+  useCamera(grid.kind);
+  if (grid.kind === '2d') top.frame(g0, aspect());
 
   /** Horizontal unit vector (world x, z) pointing toward compass bearing `deg`. */
   const toward = (deg: number) => {
@@ -212,8 +264,9 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
     return worldVec(px, py, 0);
   };
   const dist = b.size * 1.25;
-  const setView = (v: View) => {
-    const t = controls.target;
+  const place3d = (v: View) => {
+    const t = controls3d.target;
+    const camera = camera3d;
     if (v === 'top') {
       // tiny offset toward three +z (plan +y), so screen-up is three -z = plan -y: the drawing's top edge
       camera.position.set(t.x, t.y + dist * 1.1, t.z + 0.001);
@@ -225,11 +278,21 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
       camera.position.set(t.x + d.x, t.y + dist * 0.75, t.z + d.z);
     }
     camera.lookAt(t);
-    controls.update();
+    controls3d.update();
   };
-  setView('isoSW');
+  const setView = (v: View) => {
+    if (grid.kind === '3d') place3d(v); // the plan view has no orbit presets
+  };
+  // the 3D camera starts at isoSW even when the first grid is 2D, so switching to 3D shows the usual view
+  place3d('isoSW');
 
   const setOpeningVisual = (o: number, open: boolean) => {
+    if (grid.kind === '2d') {
+      if (!plan.openings[o]) throw new RangeError(`setOpeningVisual: no opening ${o}`);
+      grid.m2.setLook(o, open);
+      return;
+    }
+    grid.openState[o] = open;
     const { instancesOf, openings } = grid;
     const list = instancesOf[o];
     if (!list) throw new RangeError(`setOpeningVisual: no opening ${o}`);
@@ -261,9 +324,14 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
   const fanSelectedMat = new MeshLambertMaterial({ color: FAN_SELECTED, transparent: true, opacity: 1 });
   const airconMat = new MeshLambertMaterial({ color: AIRCON_COLOR, transparent: true, opacity: 1 });
   let tipHits: Mesh[] = [];
+  const fans2d = createFans2d(fanGroup);
   const setFans = (fans: readonly Fan[], selectedId: string | null) => {
     for (const c of [...fanGroup.children]) fanGroup.remove(c);
     tipHits = [];
+    if (grid.kind === '2d') {
+      tipHits = fans2d.build(fans, selectedId, grid.z);
+      return;
+    }
     for (const f of fans) {
       const mat = f.id === selectedId ? fanSelectedMat : fanMat;
       const d = new Vector3(f.dir[0], f.dir[2], f.dir[1]).normalize(); // plan dir -> world
@@ -318,12 +386,33 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
   const blockSelectedMat = new MeshLambertMaterial({ color: WOOD_SELECTED, transparent: true, opacity: 0.6, depthWrite: false });
   const handleMat = new MeshLambertMaterial({ color: HANDLE });
   const handleGeo = new SphereGeometry(HANDLE_R, 12, 8);
+  // 2D: opaque wood where a block is SOLID at the plane height, faint where it is above or below it
+  const block2dMat = new MeshBasicMaterial({ color: WOOD });
+  const block2dFaint = new MeshBasicMaterial({ color: WOOD, transparent: true, opacity: 0.25, depthWrite: false });
   let blockBodies: Mesh[] = [];
   let blockHandles: Mesh[] = [];
   const setBlocks = (blocks: readonly Block[], selectedId: string | null) => {
     for (const c of [...blockGroup.children]) blockGroup.remove(c);
     blockBodies = [];
     blockHandles = [];
+    if (grid.kind === '2d') {
+      const z = grid.z;
+      for (const b of blocks) {
+        const body = buildBlock2d(b, curGrid, z, b.id === selectedId ? blockSelectedMat : block2dMat, block2dFaint, boxGeo);
+        blockGroup.add(body);
+        blockBodies.push(body);
+        if (b.id === selectedId) {
+          const [hx, hy] = blockHandlePlan(b);
+          const handle = new Mesh(handleGeo, handleMat);
+          handle.position.copy(worldVec(hx, hy, z + 0.08));
+          handle.userData.blockId = b.id;
+          blockGroup.add(handle);
+          blockHandles.push(handle);
+        }
+      }
+      blockGroup.updateMatrixWorld(true);
+      return;
+    }
     for (const b of blocks) {
       const body = new Mesh(boxGeo, b.id === selectedId ? blockSelectedMat : blockMat);
       // local x = length, y = height, z = width; world yaw is minus the plan rotation (plan y -> world +z)
@@ -349,6 +438,24 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
 
   return {
     renderer, device: dev, setFans, setGrid, setBlocks,
+    get camera() { return camera; },
+    get controls() { return controls; },
+    get mode() { return grid.kind; },
+    openingLook(o) {
+      if (grid.kind === '2d') return grid.m2.look(o);
+      return grid.openState[o] ? 'open' : 'closed';
+    },
+    openingTooltip(ev) {
+      if (grid.kind !== '2d') return null;
+      aim(ev);
+      const h = raycaster.intersectObjects(grid.m2.strips, false)[0];
+      if (!h) return null;
+      const op = plan.openings[h.object.userData.opening as number];
+      return solidAtHeight(op, grid.z) ? solidTooltip(op, grid.z) : null;
+    },
+    info() {
+      return { camera: grid.kind === '2d' ? 'orthographic' : 'perspective', wallCells: grid.kind === '2d' ? grid.m2.wallCount : grid.wallCount };
+    },
     pickBlock(ev) {
       aim(ev);
       const hh = raycaster.intersectObjects(blockHandles, false)[0];
@@ -372,9 +479,13 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
       const h = raycaster.intersectObjects(tipHits, false)[0];
       return h ? (h.object.userData.fanId as string) : null;
     },
-    scene, camera, controls, setView, setOpeningVisual,
+    scene, setView, setOpeningVisual,
     pickOpening(ev) {
       aim(ev);
+      if (grid.kind === '2d') {
+        const h2 = raycaster.intersectObjects(grid.m2.strips, false)[0];
+        return h2 ? (h2.object.userData.opening as number) : null;
+      }
       const h = raycaster.intersectObject(grid.openings, false)[0];
       return h && h.instanceId !== undefined ? grid.openingOf[h.instanceId] : null;
     },

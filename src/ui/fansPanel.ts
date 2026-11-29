@@ -3,6 +3,10 @@ import type { Fan, FanKind } from '../sim/fans';
 import { h } from './dom';
 import { dirToYawTilt, toggleWindowFanDir, windowFanBlowsIn, yawToDir } from './fans';
 import type { Scenario } from './scenario';
+import type { SimMode } from '../config';
+
+/** Shown on a ceiling fan's row in 2D mode. */
+export const CEILING_2D_NOTE = 'not simulated in 2D';
 
 export interface FansPanelHandlers {
   onScenario(next: Scenario): void;
@@ -18,6 +22,8 @@ export interface FansPanel {
   /** Reflect placement mode on the Add button. */
   setPlacing(kind: Exclude<FanKind, 'window'> | null): void;
   setSelected(id: string | null): void;
+  /** 2D: ceiling fan rows are greyed with the note "not simulated in 2D". */
+  setMode(mode: SimMode): void;
 }
 
 const KIND_LABEL: Record<FanKind, string> = { standing: 'Standing', ceiling: 'Ceiling', window: 'Window', aircon: 'Aircon' };
@@ -32,6 +38,7 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
   let cur = initial;
   let selected: string | null = null;
   let placing: Exclude<FanKind, 'window'> | null = null;
+  let mode: SimMode = '3d';
   const emit = (fans: Fan[]) => on.onScenario({ ...cur, fans });
   const patch = (id: string, change: Partial<Fan>) => emit(cur.fans.map((f) => (f.id === id ? { ...f, ...change } : f)));
 
@@ -91,6 +98,8 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
     const top = h('div', { className: 'row' }, h('b', { text: `${f.id}` }), ` ${title} `, level, ...(dirBtn ? [dirBtn] : []), del);
     const el = h('div', { className: 'fan-row', id: `fan-row-${f.id}` }, top);
     el.dataset.fan = f.id;
+    el.dataset.kind = f.kind;
+    if (f.kind === 'ceiling') el.append(h('div', { className: 'fan-2d-note hint', text: CEILING_2D_NOTE }));
     let tilt: HTMLInputElement | null = null, tiltVal: HTMLElement | null = null;
     if (f.kind === 'standing') {
       tilt = h('input', { type: 'range', className: 'fan-tilt', min: -45, max: 45, step: 1, value: 0 });
@@ -136,6 +145,11 @@ export function createFansPanel(plan: Floorplan, initial: Scenario, on: FansPane
         }
       }
       panel.setSelected(selected);
+      panel.setMode(mode);
+    },
+    setMode(m) {
+      mode = m;
+      for (const r of rows.values()) r.el.classList.toggle('not-2d', m === '2d' && r.el.dataset.kind === 'ceiling');
     },
     setPlacing(kind) { placing = kind; refreshAdd(); },
     setSelected(id) {

@@ -54,6 +54,8 @@ test('sw2d: dx 0.05, margin 6, z 1.1, SW 2.5 m/s, 20 s spin-up, 2 s mean: W-B2-S
   expect(r.nonFinite).toBe(0);
   expect(r.inwardB2S).toBeGreaterThan(0);
   expect(r.inwardLDS).toBeGreaterThan(0);
+  // the south facade as a whole takes air in (W-MB-S alone may be net outward in 2D)
+  expect(r.inwardSouth).toBeGreaterThan(0);
 });
 
 test('fan2d: 2D standing fan, still air, 10 s per level; speed 0.5 m ahead: L1 in [0.8, 2.0], L3 in [2.5, 4.5] m/s', async ({ page }) => {
@@ -67,6 +69,28 @@ test('fan2d: 2D standing fan, still air, 10 s per level; speed 0.5 m ahead: L1 i
   expect(r.level1Ms).toBeLessThanOrEqual(2.0);
   expect(r.level3Ms).toBeGreaterThanOrEqual(2.5);
   expect(r.level3Ms).toBeLessThanOrEqual(4.5);
+});
+
+test('aircon2d: 2D aircon in main_bed, still air, all closed, 12 s per level; 0.5 m ahead: Low/Med/High in [0.8, 2.2] / [1.5, 3.5] / [2.5, 4.5] m/s', async ({ page }) => {
+  test.setTimeout(600_000);
+  await open(page);
+  const bands = [[0.8, 2.2], [1.5, 3.5], [2.5, 4.5]];
+  // pickAircon's spot (as the 3D airconJet test, near a corner: the jet bends, so the peak across the jet)
+  // and the mid-wall spot by I-MB-B2 that the e2e tests use (the jet stays on its axis)
+  const corner = await page.evaluate(() => gpuTests.aircon2d({ seconds: 12, avgS: 4, ahead: 0.5 }));
+  console.log('aircon2d corner', JSON.stringify(corner));
+  const mid = await page.evaluate(() => gpuTests.aircon2d({ seconds: 12, avgS: 4, ahead: 0.5, at: [2.9, 2.0] }));
+  console.log('aircon2d mid-wall', JSON.stringify(mid));
+  for (const [r, speeds] of [[corner, corner.peak], [mid, mid.levels]] as const) {
+    expect(r.nonFinite).toBe(0);
+    expect(r.fluidCells).toBeGreaterThanOrEqual(r.segmentCells * 0.75);
+    for (const level of [1, 2, 3]) {
+      expect(speeds[level]).toBeGreaterThanOrEqual(bands[level - 1][0]);
+      expect(speeds[level]).toBeLessThanOrEqual(bands[level - 1][1]);
+    }
+    expect(speeds[1]).toBeLessThan(speeds[2]);
+    expect(speeds[2]).toBeLessThan(speeds[3]);
+  }
 });
 
 test('perf2d: dx 0.05, margin 6, 10 000 steps in 64-step batches: faster than real time (> 208 MLUPS)', async ({ page }) => {

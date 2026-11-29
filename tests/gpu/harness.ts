@@ -988,6 +988,7 @@ Object.assign(window.gpuTests, {
       t: solver.t, nonFinite: field.nonFinite, maxSpeedMs: field.maxU * units.uScale, limiter,
       inwardB2S: inward2d(plan, mean, 'W-B2-S'), inwardLDS: inward2d(plan, mean, 'W-LD-S'),
       inwardMBS: inward2d(plan, mean, 'W-MB-S'), inwardB3S: inward2d(plan, mean, 'W-B3-S'), perOpening,
+      inwardSouth: ['W-MB-S', 'W-B2-S', 'W-B3-S', 'W-LD-S'].reduce((a, p) => a + inward2d(plan, mean, p), 0),
     };
   },
 
@@ -1032,36 +1033,56 @@ Object.assign(window.gpuTests, {
     };
   },
 
-  /** Diagnostic: 2D aircon in main_bed, still air, all closed; mean |u| over 3 cells across the jet at hub + `ahead` m (horizontal). */
-  async aircon2d(opts: { seconds: number; ahead: number; dx?: number }) {
-    const { device, plan, grid, units, solver } = await flatSim2d({ speed: 0, fromDeg: 225, dx: opts.dx, margin: 3, openings: 'none' });
-    const { fan, wall } = pickAircon(voxelize(plan, grid.dx, 3), plan, 'main_bed');
+  /**
+   * 2D aircon calibration: main_bed, still air, all closed. Over the last `avgS` s (default 1) of `seconds` per level:
+   * `axis` = mean |u| over the 3 cells across the jet at hub + `ahead` m (horizontal), and `peak` = the
+   * highest time-mean |u| on a line parallel to the wall through that point (±`span` m): a 2D plan jet in a
+   * closed room bends and wanders, so the jet's speed at that distance is the peak across the line.
+   * `at` places the aircon by that plan point instead of pickAircon; `scale` / `shiftM` are diagnostics.
+   */
+  async aircon2d(opts: { seconds: number; ahead: number; avgS?: number; dx?: number; z?: number; span?: number; at?: [number, number]; scale?: number; shiftM?: number }) {
+    const { device, plan, grid, units, solver } = await flatSim2d({ speed: 0, fromDeg: 225, dx: opts.dx, margin: 3, z: opts.z, openings: 'none' });
+    const picked = opts.at ? { fan: makeFan('aircon', opts.at, plan), wall: 'at' } : pickAircon(voxelize(plan, grid.dx, 3), plan, 'main_bed');
+    const { fan, wall } = picked;
     const g0 = fanToGpu2d(fan, grid)!;
     const h = Math.hypot(fan.dir[0], fan.dir[1]);
-    const px = fan.pos[0] + (fan.dir[0] / h) * opts.ahead, py = fan.pos[1] + (fan.dir[1] / h) * opts.ahead;
-    const pi = Math.floor((px + grid.margin) / grid.dx), pj = Math.floor((py + grid.margin) / grid.dx);
-    const alongI = Math.abs(g0.normal[1]) >= Math.abs(g0.normal[0]); // tangent along i
-    const probe = Uint32Array.from([-1, 0, 1].map((a) => pi + (alongI ? a : 0) + grid.nx * (pj + (alongI ? 0 : a))));
+    const nx = fan.dir[0] / h, ny = fan.dir[1] / h;
+    const px = fan.pos[0] + nx * opts.ahead, py = fan.pos[1] + ny * opts.ahead;
+    const cellAt = (x: number, y: number) => Math.floor((x + grid.margin) / grid.dx) + grid.nx * Math.floor((y + grid.margin) / grid.dx);
+    const span = opts.span ?? 0.6, nLine = Math.round(span / grid.dx);
+    const offsets = Array.from({ length: 2 * nLine + 1 }, (_, q) => (q - nLine) * grid.dx);
+    // tangent (-ny, nx); the 3 middle cells are the axis probe
+    const line = Uint32Array.from(offsets.map((o) => cellAt(px - ny * o, py + nx * o)));
     const steps = Math.round(opts.seconds * units.stepsPerSecond);
-    const levels: Record<string, number> = {};
+    const levels: Record<string, number> = {}, peak: Record<string, number> = {}, peakAt: Record<string, number> = {};
     let nonFinite = 0;
     for (const level of [1, 2, 3] as const) {
       solver.reset();
-      solver.setFans([fanToGpu2d({ ...fan, level }, grid)!]);
-      const tail = Math.round(units.stepsPerSecond), every = 50;
+      const gl = fanToGpu2d({ ...fan, level }, grid)!;
+      const sh = (opts.shiftM ?? 0) / grid.dx;
+      solver.setFans([{ ...gl, force: gl.force * (opts.scale ?? 1), center: [gl.center[0] + gl.normal[0] * sh, gl.center[1] + gl.normal[1] * sh] }]);
+      const tail = Math.round((opts.avgS ?? 1) * units.stepsPerSecond), every = 50;
       await run(device, solver, steps - tail, 1000);
-      let sum = 0, n = 0;
+      const mean = new Float64Array(line.length);
+      let n = 0;
       for (let s = 0; s < tail; s += every) {
         await run(device, solver, every);
-        const f = await solver.readCells(probe);
-        for (let q = 0; q < 3; q++) sum += Math.hypot(f[4 * q], f[4 * q + 1]) * units.uScale;
-        n += 3;
+        const f = await solver.readCells(line);
+        for (let q = 0; q < line.length; q++) mean[q] += Math.hypot(f[4 * q], f[4 * q + 1]) * units.uScale;
+        n++;
       }
-      levels[level] = +(sum / n).toFixed(3);
+      for (let q = 0; q < line.length; q++) mean[q] /= n;
+      levels[level] = +((mean[nLine - 1] + mean[nLine] + mean[nLine + 1]) / 3).toFixed(3);
+      let best = 0;
+      for (let q = 0; q < line.length; q++) if (grid.cellType[line[q]] === CellType.FLUID && mean[q] > mean[best]) best = q;
+      peak[level] = +mean[best].toFixed(3);
+      peakAt[level] = +offsets[best].toFixed(3);
       nonFinite += scan(grid, await solver.readField()).nonFinite;
     }
     solver.destroy();
-    return { dx: grid.dx, wall, fanPos: fan.pos, segmentCells: segmentCells(g0).length, force: AIRCON_FORCE_2D, levels, nonFinite };
+    const seg = segmentCells(g0);
+    const fluidCells = seg.filter(([a, b]) => grid.cellType[a + grid.nx * b] === CellType.FLUID).length;
+    return { dx: grid.dx, wall, fanPos: fan.pos, center: g0.center, segmentCells: seg.length, fluidCells, force: AIRCON_FORCE_2D, levels, peak, peakAt, nonFinite };
   },
 });
 window.gpuReady = true;

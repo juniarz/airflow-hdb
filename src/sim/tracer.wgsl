@@ -1,6 +1,8 @@
 // Cool-air tracer: a passive scalar c in [0, 1] per cell, carried by the LBM velocity.
 // One substep = advectMain (c0 -> c1), diffuseMain (c1 -> c0, with sinks and clamping), sourceMain (c0).
 // Positions are in cell units with cell (i, j, k) at the integer point (i, j, k), as in the LBM kernel.
+// A one-layer grid (nz = 1, the 2D solver) works as is: the backtrace stays on k = 0, and the k +- 1
+// diffusion neighbours are off-grid, so they read as the cell's own value (no flux).
 
 struct Params {
   nx: u32,
@@ -63,10 +65,11 @@ fn advectMain(@builtin(global_invocation_id) gid: vec3<u32>) {
   let k = n / (P.nx * P.ny);
   let top = vec3<f32>(f32(P.nx - 1u), f32(P.ny - 1u), f32(P.nz - 1u));
   let p = clamp(vec3<f32>(f32(i), f32(j), f32(k)) - u * P.h, vec3<f32>(0.0), top);
-  let b = min(floor(p), top - vec3<f32>(1.0));
+  // max(.., 0) and min(.., top) keep a one-layer (2D, nz = 1) grid on k = 0 with t.z = 0; no-ops in 3D
+  let b = max(min(floor(p), top - vec3<f32>(1.0)), vec3<f32>(0.0));
   let t = p - b;
   let a0 = vec3<u32>(b);
-  let a1 = a0 + vec3<u32>(1u);
+  let a1 = min(a0 + vec3<u32>(1u), vec3<u32>(top));
   let x00 = mix(cAt(a0.x, a0.y, a0.z, own), cAt(a1.x, a0.y, a0.z, own), t.x);
   let x10 = mix(cAt(a0.x, a1.y, a0.z, own), cAt(a1.x, a1.y, a0.z, own), t.x);
   let x01 = mix(cAt(a0.x, a0.y, a1.z, own), cAt(a1.x, a0.y, a1.z, own), t.x);

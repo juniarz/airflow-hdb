@@ -1,7 +1,6 @@
 /// <reference types="vite/client" />
 import { CellType, idx, type Grid } from '../plan/voxelize';
 import { rectCells, type FanGpu } from './fans';
-import type { LbmSolver } from './lbm';
 import type { Units } from './units';
 import tracerSource from './tracer.wgsl?raw';
 
@@ -40,17 +39,26 @@ export function sourceCells(fans: readonly FanGpu[], g: Grid): Uint32Array {
   return Uint32Array.from([...set].sort((a, b) => a - b));
 }
 
+/** The solver buffers the tracer reads: LbmSolver, or LbmSolver2D on a one-layer grid. */
+export interface TracerFlow {
+  readonly fieldBuffer: GPUBuffer;
+  readonly typesBuffer: GPUBuffer;
+  readonly spongeBuffer: GPUBuffer;
+}
+
 /**
  * Cool-air tracer: a passive scalar c in [0, 1] per cell, carried by the solver's velocity field.
  * Each substep (h LBM steps) is a semi-Lagrangian backtrace with trilinear sampling (SOLID corners read
  * as the cell's own value), an explicit 6-neighbour diffusion step, then sinks (SOLID, INLET, OUTLET,
  * SLIP -> 0; FLUID relaxed by c·(1 − σ) with the solver's sponge σ), clamping, and the sources (aircon
  * outlet cells -> 1). c lives in `c0`; `c1` is scratch. Not buoyant: cool air does not sink.
+ * Runs unchanged on a 2D grid (nz = 1) with an LbmSolver2D; there the sources are set with
+ * setSourceCells (airconSourceCells2d), since 2D aircons are segments, not rectangles.
  */
 export class Tracer {
   private readonly device: GPUDevice;
   private readonly grid: Grid;
-  private readonly solver: LbmSolver;
+  private readonly solver: TracerFlow;
   private readonly units: Units;
   private readonly n: number;
   private readonly c0: GPUBuffer;
@@ -68,7 +76,7 @@ export class Tracer {
   /** Whether c may be non-zero somewhere (a source has run since the last reset). */
   private dyed = false;
 
-  private constructor(device: GPUDevice, grid: Grid, solver: LbmSolver, units: Units, module: GPUShaderModule) {
+  private constructor(device: GPUDevice, grid: Grid, solver: TracerFlow, units: Units, module: GPUShaderModule) {
     this.device = device;
     this.grid = grid;
     this.solver = solver;
@@ -108,7 +116,7 @@ export class Tracer {
     this.reset();
   }
 
-  static async create(device: GPUDevice, grid: Grid, solver: LbmSolver, units: Units): Promise<Tracer> {
+  static async create(device: GPUDevice, grid: Grid, solver: TracerFlow, units: Units): Promise<Tracer> {
     const module = device.createShaderModule({ label: 'tracer', code: tracerSource });
     const info = await module.getCompilationInfo();
     const errors = info.messages.filter((m) => m.type === 'error');
@@ -132,7 +140,11 @@ export class Tracer {
 
   /** Replaces the sources with the running aircon outlets among `fans` (other kinds are ignored). */
   setSources(fans: readonly FanGpu[]): void {
-    const cells = sourceCells(fans, this.grid);
+    this.setSourceCells(sourceCells(fans, this.grid));
+  }
+
+  /** Replaces the sources with these cell indices (sorted, FLUID; e.g. airconSourceCells2d in 2D). */
+  setSourceCells(cells: Uint32Array): void {
     this.src.destroy();
     this.src = this.device.createBuffer({ label: 'tracer sources', size: Math.max(4, cells.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     if (cells.length) this.device.queue.writeBuffer(this.src, 0, cells);

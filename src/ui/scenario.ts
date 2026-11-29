@@ -3,7 +3,7 @@ import { pointInPolygon } from '../plan/geometry';
 import { AIRCON, MAX_FANS, makeFan, type Fan } from '../sim/fans';
 import { FURNITURE_PRESETS, MAX_BLOCKS, canPlaceBlock, type Block } from '../plan/furniture';
 import {
-  DEFAULT_PERF, PARTICLES_MAX, PARTICLES_STEP, PERF_MARGINS, PERF_RES2D, PERF_RESOLUTIONS, type PerfSettings,
+  DEFAULT_PERF, PARTICLES_MAX, PARTICLES_STEP, PERF_MARGINS, PERF_RES2D, PERF_RESOLUTIONS, PERF_Z2D, type PerfSettings,
 } from '../config';
 
 export interface Scenario {
@@ -237,12 +237,14 @@ export function buildHash(cur: Scenario, a: Scenario | null, b: Scenario | null,
   return h;
 }
 
-// Performance settings: `p=<res>.<margin>.<particles>.<res2d>`, with res `a` (Auto) or mm,
-// margin in m, particles in thousands and res2d in mm, e.g. `p=125.6.20.50`.
+// Performance settings: `p=<res>.<margin>.<particles>.<res2d>.<mode>.<z2d>`, with res `a` (Auto) or mm,
+// margin in m, particles in thousands, res2d in mm, mode `2` or `3` and the 2D height in dm,
+// e.g. `p=125.6.20.50.3.11`. URLs from before 2D mode have only the first four fields (3D, 1.1 m).
 
 export function encodePerf(s: PerfSettings): string {
   const res = s.resolution === 'auto' ? 'a' : String(Math.round(s.resolution * 1000));
-  return `${res}.${s.margin}.${Math.round(s.particles / PARTICLES_STEP)}.${Math.round(s.res2d * 1000)}`;
+  const mode = s.mode === '2d' ? 2 : 3;
+  return `${res}.${s.margin}.${Math.round(s.particles / PARTICLES_STEP)}.${Math.round(s.res2d * 1000)}.${mode}.${Math.round(s.z2d * 10)}`;
 }
 
 /** The allowed value nearest to `v`. */
@@ -253,7 +255,7 @@ const snap = <T extends number>(v: number, allowed: readonly T[]): T =>
 export function decodePerf(text: string): PerfSettings {
   const out: PerfSettings = { ...DEFAULT_PERF };
   if (typeof text !== 'string' || text.length > 64) return out;
-  const [res, margin, particles, res2d] = text.split('.');
+  const [res, margin, particles, res2d, mode, z2d] = text.split('.');
   // Number('') is 0, so empty fields must be rejected explicitly.
   const n = (f: string | undefined) => (f !== undefined && /^-?\d+$/.test(f) ? Number(f) : NaN);
   if (res === 'a') out.resolution = 'auto';
@@ -261,6 +263,8 @@ export function decodePerf(text: string): PerfSettings {
   if (Number.isFinite(n(margin))) out.margin = snap(n(margin), PERF_MARGINS);
   if (Number.isFinite(n(particles))) out.particles = Math.min(PARTICLES_MAX, Math.max(0, n(particles) * PARTICLES_STEP));
   if (Number.isFinite(n(res2d))) out.res2d = snap(n(res2d) / 1000, PERF_RES2D);
+  if (mode === '2') out.mode = '2d';
+  if (Number.isFinite(n(z2d))) out.z2d = snap(n(z2d) / 10, PERF_Z2D);
   return out;
 }
 

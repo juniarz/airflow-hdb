@@ -1,6 +1,6 @@
 import { Color, ConeGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Quaternion, Vector3, type Scene } from 'three/webgpu';
 import { CellType, type Grid } from '../plan/voxelize';
-import { heightToK } from '../sim/stats';
+import { sliceRow } from '../sim/stats';
 import { planToWorld, type Vec3 } from './coords';
 import { speedColor } from './slice';
 
@@ -47,7 +47,7 @@ export interface Glyphs {
   dispose(): void;
 }
 
-/** Instanced cones every `spacing` m on the slice plane, pointing along the flow, coloured by speed. */
+/** Instanced cones every `spacing` m on the slice plane, pointing along the flow, coloured by speed (2D: on the plan plane). */
 export function createGlyphs(scene: Scene, g: Grid, spacing = 0.5): Glyphs {
   const sites = glyphSites(g, spacing);
   const geo = new ConeGeometry(RADIUS, 1, 8); // along +y, centred on the origin
@@ -75,8 +75,9 @@ export function createGlyphs(scene: Scene, g: Grid, spacing = 0.5): Glyphs {
     update(slice, z, uScale) {
       if (!mesh.visible) return;
       if (slice.length < plane * 4) throw new RangeError(`glyph update: ${slice.length} floats, need ${plane * 4}`);
-      const k = heightToK(g, z);
-      const y = (k - 0.5) * g.dx; // cell-centre height of row k
+      const k = sliceRow(g, z);
+      // cell-centre height of row k; a 2D grid's one layer is at z (the grid height), under the fans
+      const y = g.nz === 1 ? z + 0.03 : (k - 0.5) * g.dx;
       let n = 0;
       for (const c of sites) {
         if (g.cellType[c + k * plane] === CellType.SOLID) continue;
