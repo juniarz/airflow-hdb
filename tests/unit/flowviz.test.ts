@@ -7,7 +7,7 @@ import { glyphArrow, glyphSites } from '../../src/render/glyphs';
 
 const plan = validateFloorplan(raw);
 const g = voxelize(plan, 0.125);
-const oB2 = plan.openings.findIndex((o) => o.id === 'W-B2-S');
+const oB2 = plan.openings.findIndex((o) => o.id === 'W-B2-S-2');
 const oShelter = plan.openings.findIndex((o) => o.id === 'D-SHELTER');
 
 describe('particle seeds', () => {

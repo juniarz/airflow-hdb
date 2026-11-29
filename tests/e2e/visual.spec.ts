@@ -34,14 +34,22 @@ async function run(page: Page, preset: 'sw' | 'ne') {
 }
 
 // Flows are m3/s, positive = into the flat (exterior openings: rooms[1] is 'outside', so stats' + is outward).
-test('SW monsoon: W-B2-S and W-LD-W blow in, D-MAIN or G-YARD blow out', async ({ page }) => {
+const sum = (flows: Record<string, number>, parent: string) => {
+  const ids = Object.keys(flows).filter((id) => id.startsWith(`${parent}-`) && /-\d+$/.test(id));
+  expect(ids.length, `${parent} panels in flows`).toBeGreaterThan(1);
+  return ids.reduce((t, id) => t + flows[id], 0);
+};
+
+test('SW monsoon: W-B2-S and W-LD-S panels blow in, D-MAIN or G-YARD panels blow out', async ({ page }) => {
   const { flows } = await run(page, 'sw');
-  expect(flows['W-B2-S']).toBeGreaterThan(0);
-  expect(flows['W-LD-W']).toBeGreaterThan(0);
-  expect(Math.min(flows['D-MAIN'], flows['G-YARD'])).toBeLessThan(0);
+  console.log('sw sums', JSON.stringify({ 'W-B2-S': sum(flows, 'W-B2-S'), 'W-LD-S': sum(flows, 'W-LD-S'), 'G-YARD': sum(flows, 'G-YARD'), 'D-MAIN': flows['D-MAIN'] }));
+  expect(sum(flows, 'W-B2-S')).toBeGreaterThan(0);
+  expect(sum(flows, 'W-LD-S')).toBeGreaterThan(0);
+  expect(Math.min(flows['D-MAIN'], sum(flows, 'G-YARD'))).toBeLessThan(0);
 });
 
-test('NE monsoon: D-MAIN or G-YARD blow in', async ({ page }) => {
+test('NE monsoon: D-MAIN or G-YARD panels blow in', async ({ page }) => {
   const { flows } = await run(page, 'ne');
-  expect(Math.max(flows['D-MAIN'], flows['G-YARD'])).toBeGreaterThan(0);
+  console.log('ne sums', JSON.stringify({ 'G-YARD': sum(flows, 'G-YARD'), 'D-MAIN': flows['D-MAIN'] }));
+  expect(Math.max(flows['D-MAIN'], sum(flows, 'G-YARD'))).toBeGreaterThan(0);
 });

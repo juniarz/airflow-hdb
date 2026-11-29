@@ -14,6 +14,8 @@
 #openings { max-height: 150px; overflow-y: auto; border: 1px solid #e1e5eb; border-radius: 4px; padding: 4px 6px; background: #fff; }
 .og-title { font-weight: 600; font-size: 12px; margin-top: 4px; }
 .og-row { display: block; font-size: 12px; padding-left: 8px; }
+.og-row.og-window { font-weight: 500; }
+.og-row.og-panel { padding-left: 24px; }
 #stats { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 #stats th, #stats td { text-align: right; padding: 2px 3px; }
 #stats th:first-child, #stats td:first-child { text-align: left; }

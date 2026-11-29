@@ -37,36 +37,71 @@ describe('voxelize', () => {
     });
   });
 
-  test('W-LD-W sill 0.1: cells with centre height 0.05 SOLID, 0.15 FLUID', () => {
-    const cells = openingCells(g, oi('W-LD-W'));
+  test('W-LD-S-2 sill 1.0: cells with centre height 0.95 not in the opening, 1.05 FLUID', () => {
+    const cells = openingCells(g, oi('W-LD-S-2'));
     let low = 0, high = 0;
     for (const c of cells) {
       const k = Math.floor(c / (g.nx * g.ny));
       const i = c % g.nx;
       const j = Math.floor(c / g.nx) % g.ny;
       const z = cellCenter(g, i, j, k)[2];
-      if (Math.abs(z - 0.05) < 1e-9) low++;
-      if (Math.abs(z - 0.15) < 1e-9) {
+      if (Math.abs(z - 0.95) < 1e-9) low++;
+      if (Math.abs(z - 1.05) < 1e-9) {
         if (g.cellType[c] === CellType.FLUID) high++;
       }
     }
-    expect(low).toBe(0); // 0.05 is below the sill, so not an opening cell at all
+    expect(low).toBe(0); // 0.95 is below the sill, so not an opening cell at all
     expect(high).toBeGreaterThan(cells.length / 28);
-    // the wall band at height 0.05 next to the window is SOLID
+    // the wall band at height 0.95 next to the window is SOLID
     const c0 = cells[0];
     const i = c0 % g.nx, j = Math.floor(c0 / g.nx) % g.ny;
-    expect(g.cellType[idx(g, i, j, 1)]).toBe(CellType.SOLID);
-    expect(g.cellType[idx(g, i, j, 2)]).toBe(CellType.FLUID);
+    expect(g.cellType[idx(g, i, j, 10)]).toBe(CellType.SOLID);
+    expect(g.cellType[idx(g, i, j, 11)]).toBe(CellType.FLUID);
   });
 
-  test('openFraction 0.9 leaves about 10% of window columns SOLID', () => {
-    const n = oi('W-LD-S');
+  test('removed windows W-MB-E and W-LD-W: their wall spans are solid at window height', () => {
+    for (const wid of ['X-MB-E2', 'X-LD-W2']) {
+      const w = plan.walls.find((x) => x.id === wid)!;
+      let checked = 0;
+      for (const t of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+        const x = w.a[0] + t * (w.b[0] - w.a[0]), y = w.a[1] + t * (w.b[1] - w.a[1]);
+        const i = Math.floor((x + 3) / 0.1), j = Math.floor((y + 3) / 0.1);
+        for (let k = 1; k <= g.nz - 2; k++) {
+          const c = idx(g, i, j, k);
+          expect(g.cellType[c], `${wid} t=${t} k=${k}`).toBe(CellType.SOLID);
+          expect(g.openingId[c], `${wid} t=${t} k=${k}`).toBe(0);
+          checked++;
+        }
+      }
+      expect(checked).toBeGreaterThan(0);
+    }
+  });
+
+  test('openFraction 0.9 leaves about 10% of window columns SOLID (W-BATH1, an unsplit window)', () => {
+    const n = oi('W-BATH1');
     const cells = openingCells(g, n);
     let solid = 0;
     for (const c of cells) if (g.cellType[c] === CellType.SOLID) solid++;
     const frac = solid / cells.length;
     expect(frac).toBeGreaterThan(0.07);
     expect(frac).toBeLessThan(0.14);
+  });
+
+  test('openFraction applies within each panel: each W-LD-S panel is open from its own start, closed at its far end', () => {
+    for (const p of [1, 2, 3, 4]) {
+      const o = plan.openings[oi(`W-LD-S-${p}`)];
+      const cells = openingCells(g, oi(o.id));
+      let maxFluidX = -Infinity, minSolidX = Infinity, solid = 0;
+      for (const c of cells) {
+        const i = c % g.nx, j = Math.floor(c / g.nx) % g.ny, k = Math.floor(c / (g.nx * g.ny));
+        const x = cellCenter(g, i, j, k)[0];
+        if (g.cellType[c] === CellType.SOLID) { solid++; minSolidX = Math.min(minSolidX, x); }
+        else maxFluidX = Math.max(maxFluidX, x);
+      }
+      expect(solid, o.id).toBeGreaterThan(0);
+      expect(solid / cells.length, o.id).toBeLessThan(0.25);
+      expect(minSolidX, o.id).toBeGreaterThan(maxFluidX); // X-LD-N runs +x from its a end
+    }
   });
 
   test("setOpening returns exactly that opening's cells and flips their type", () => {

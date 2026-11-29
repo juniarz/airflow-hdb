@@ -56,27 +56,58 @@ test('stats table has one row per room (10) with ACH numbers', async ({ page }) 
   await expect(page.locator('#ach-note')).toContainText('ACH is exaggerated');
 });
 
-test('unticking W-LD-W in checklist turns its 3D cells red and updates stats within 2 s', async ({ page }) => {
+test('unticking all 4 W-LD-S panels in checklist turns their 3D cells red and updates stats within 2 s', async ({ page }) => {
   await ready(page);
   // let the 4 s wind ramp and the flow develop (simulated seconds) so the ACH is not a start-up transient
   await expect.poll(async () => parseFloat((await page.locator('#simt').textContent()) ?? '') || 0, { timeout: 40_000 }).toBeGreaterThan(8);
   const before = await achOf(page, 'living_dining');
-  expect(await page.evaluate(() => (window as any).__app.isOpeningVisualOpen('W-LD-W'))).toBe(true);
-  await page.locator('#open-W-LD-W').uncheck();
-  expect(await page.evaluate(() => (window as any).__app.isOpeningVisualOpen('W-LD-W'))).toBe(false);
-  expect(await page.evaluate(() => (window as any).__app.getScenario().open['W-LD-W'])).toBe(false);
+  const panels = ['W-LD-S-1', 'W-LD-S-2', 'W-LD-S-3', 'W-LD-S-4'];
+  for (const id of panels) expect(await page.evaluate((i) => (window as any).__app.isOpeningVisualOpen(i), id)).toBe(true);
+  for (const id of panels) await page.locator(`#open-${id}`).uncheck();
+  for (const id of panels) {
+    expect(await page.evaluate((i) => (window as any).__app.isOpeningVisualOpen(i), id)).toBe(false);
+    expect(await page.evaluate((i) => (window as any).__app.getScenario().open[i], id)).toBe(false);
+  }
   // the table must show a clearly different ACH (> 5 % change) within 2 s
   await expect.poll(async () => Math.abs((await achOf(page, 'living_dining')) - before) / before, { timeout: 2_000, intervals: [250] }).toBeGreaterThan(0.05);
 });
 
-test('particles toggle on, seed from W-B2-S: after 5 s under SW wind, mean particle y increased (moved north)', async ({ page }) => {
+test('window header tick box: indeterminate when panels are mixed, and clicking it sets every panel', async ({ page }) => {
+  await ready(page);
+  const header = page.locator('#open-group-W-B2-S');
+  const indeterminate = () => header.evaluate((b) => (b as HTMLInputElement).indeterminate);
+  const panels = ['W-B2-S-1', 'W-B2-S-2', 'W-B2-S-3'];
+  const scenarioOpen = () => page.evaluate((ids) => ids.map((i) => (window as any).__app.getScenario().open[i] as boolean), panels);
+  await expect(header).toBeChecked();
+  expect(await indeterminate()).toBe(false);
+  await page.locator('#open-W-B2-S-2').uncheck();
+  await expect(header).not.toBeChecked();
+  expect(await indeterminate()).toBe(true);
+  expect(await scenarioOpen()).toEqual([true, false, true]);
+  await header.click(); // mixed -> all open
+  expect(await scenarioOpen()).toEqual([true, true, true]);
+  for (const id of panels) await expect(page.locator(`#open-${id}`)).toBeChecked();
+  expect(await indeterminate()).toBe(false);
+  await header.click(); // all open -> all closed
+  expect(await scenarioOpen()).toEqual([false, false, false]);
+  for (const id of panels) {
+    await expect(page.locator(`#open-${id}`)).not.toBeChecked();
+    expect(await page.evaluate((i) => (window as any).__app.isOpeningVisualOpen(i), id)).toBe(false);
+  }
+  expect(await indeterminate()).toBe(false);
+  // doors are never grouped
+  await expect(page.locator('#open-group-D-B2')).toHaveCount(0);
+  await expect(page.locator('#open-D-B2')).toHaveCount(1);
+});
+
+test('particles toggle on, seed from W-B2-S-2: after 5 s under SW wind, mean particle y increased (moved north)', async ({ page }) => {
   const errors: string[] = [];
   page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
   await ready(page);
-  // SW wind (default) through the 4 s ramp, so W-B2-S is an inflow window
+  // SW wind (default) through the 4 s ramp, so W-B2-S-2 is an inflow window
   await expect.poll(async () => parseFloat((await page.locator('#simt').textContent()) ?? '') || 0, { timeout: 40_000 }).toBeGreaterThan(5);
-  await page.locator('#smoke-opening-id').selectOption('W-B2-S');
+  await page.locator('#smoke-opening-id').selectOption('W-B2-S-2');
   await page.locator('#smoke-opening').check();
   await expect(page.locator('#smoke-note')).toHaveText('');
   const stats = () => page.evaluate(() => (window as any).__debug.particleStats() as Promise<{ meanY: number; count: number }>);
@@ -173,7 +204,7 @@ test('reloading the page restores a toggled window and wind preset', async ({ pa
   await page.locator('#preset-ne').click();
   await page.evaluate(() => {
     const a = (window as any).__app;
-    a.applyScenario({ ...a.getScenario(), open: { ...a.getScenario().open, 'W-MB-S': false } });
+    a.applyScenario({ ...a.getScenario(), open: { ...a.getScenario().open, 'W-MB-S-1': false } });
   });
   await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/^#s=/);
   await page.reload();
@@ -182,8 +213,8 @@ test('reloading the page restores a toggled window and wind preset', async ({ pa
     .toBeGreaterThan(0);
   await expect(page.locator('#wind-deg')).toHaveText('45');
   await expect(page.locator('#wind-speed-val')).toHaveText('3.0');
-  expect(await page.evaluate(() => (window as any).__app.getScenario().open['W-MB-S'])).toBe(false);
-  expect(await page.evaluate(() => (window as any).__app.isOpeningVisualOpen('W-MB-S'))).toBe(false);
+  expect(await page.evaluate(() => (window as any).__app.getScenario().open['W-MB-S-1'])).toBe(false);
+  expect(await page.evaluate(() => (window as any).__app.isOpeningVisualOpen('W-MB-S-1'))).toBe(false);
 });
 
 test('save A, change wind, save B, swap -> wind returns to A value', async ({ page }) => {
@@ -209,7 +240,7 @@ test('save A, change wind, save B, swap -> wind returns to A value', async ({ pa
 
 test('reset re-seeds smoke and clears the averaged() history', async ({ page }) => {
   await ready(page);
-  await page.locator('#smoke-opening-id').selectOption('W-B2-S');
+  await page.locator('#smoke-opening-id').selectOption('W-B2-S-2');
   await page.locator('#smoke-opening').check();
   const stats = () => page.evaluate(() => (window as any).__debug.particleStats() as Promise<{ meanY: number; count: number }>);
   const simT = async () => parseFloat((await page.locator('#simt').textContent()) ?? '') || 0;

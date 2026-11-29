@@ -59,7 +59,7 @@ describe('D3Q19 neighbour set', () => {
 });
 
 describe.each([
-  [0.1, 3], [0.1, 6], [0.125, 3], [0.125, 6],
+  [0.1, 3], [0.1, 6], [0.125, 3], [0.125, 6], [0.2, 3], [0.2, 6],
 ])('voxelize thin walls at dx %s, margin %s', (dx, margin) => {
   const g = voxelize(plan, dx, margin);
 
@@ -77,6 +77,16 @@ describe.each([
       setOpening(g, plan, n, true);
       expect(connected(g, a, b), `${o.id} open connects ${o.rooms.join('/')}`).toBe(true);
     }
+    plan.openings.forEach((op, m) => setOpening(g, plan, m, op.initiallyOpen));
+  });
+
+  test('D-MB separates main_bed from the corridor when closed and joins them when open', () => {
+    const n = plan.openings.findIndex((o) => o.id === 'D-MB');
+    expect(n).toBeGreaterThanOrEqual(0);
+    plan.openings.forEach((_, m) => setOpening(g, plan, m, false));
+    expect(connected(g, roomNum('main_bed'), roomNum('corridor'))).toBe(false);
+    setOpening(g, plan, n, true);
+    expect(connected(g, roomNum('main_bed'), roomNum('corridor'))).toBe(true);
     plan.openings.forEach((op, m) => setOpening(g, plan, m, op.initiallyOpen));
   });
 

@@ -70,7 +70,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
   );
 
   // Openings
-  const list = createOpeningsList(plan, (id, open) => emit({ ...cur, open: { ...cur.open, [id]: open } }));
+  const list = createOpeningsList(plan, (changes) => emit({ ...cur, open: { ...cur.open, ...changes } }));
   const opBtn = (p: 'allOpen' | 'allClosed' | 'night', label: string) => {
     const b = h('button', { id: `op-${p}`, text: label });
     b.addEventListener('click', () => emit(openingPreset(plan, cur, p)));

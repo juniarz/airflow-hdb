@@ -33,15 +33,30 @@ export function windPreset(s: Scenario, name: WindPresetName): Scenario {
   return { ...s, windSpeed: p.speed, windFromDeg: 'fromDeg' in p ? p.fromDeg : s.windFromDeg };
 }
 
+const PANEL_SUFFIX = /^(.+)-(\d+)$/;
+
+/**
+ * The window an opening belongs to: a panel id `<parent>-<n>` maps to `<parent>` when another
+ * panel of that parent is also in `ids`; any other id (doors, unsplit windows) is its own group.
+ */
+export function windowGroup(id: string, ids: readonly string[]): string {
+  const m = PANEL_SUFFIX.exec(id);
+  if (!m) return id;
+  const parent = m[1];
+  return ids.some((o) => o !== id && PANEL_SUFFIX.exec(o)?.[1] === parent) ? parent : id;
+}
+
 const NIGHT_CLOSED = ['D-MB', 'D-B2', 'D-B3'];
-const NIGHT_OPEN = ['W-MB-S', 'W-MB-E', 'W-B2-S', 'W-B3-S'];
+/** Bedroom windows (window groups): every panel of each is opened. */
+const NIGHT_OPEN = ['W-MB-S', 'W-B2-S', 'W-B3-S'];
 
 export function openingPreset(plan: Floorplan, s: Scenario, p: 'allOpen' | 'allClosed' | 'night'): Scenario {
   const open = { ...s.open };
   if (p === 'allOpen' || p === 'allClosed') for (const o of plan.openings) open[o.id] = p === 'allOpen';
   else {
+    const ids = plan.openings.map((o) => o.id);
     for (const id of NIGHT_CLOSED) open[id] = false;
-    for (const id of NIGHT_OPEN) open[id] = true;
+    for (const id of ids) if (NIGHT_OPEN.includes(windowGroup(id, ids))) open[id] = true;
   }
   return { ...s, open };
 }

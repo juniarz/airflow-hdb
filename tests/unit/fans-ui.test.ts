@@ -35,8 +35,8 @@ describe('canPlaceFan', () => {
   });
 
   test('window fan needs an open opening', () => {
-    expect(canPlaceWindowFan('W-LD-W', plan, { 'W-LD-W': true }, [])).toEqual({ ok: true });
-    expect(canPlaceWindowFan('W-LD-W', plan, { 'W-LD-W': false }, []).ok).toBe(false);
+    expect(canPlaceWindowFan('W-LD-S-1', plan, { 'W-LD-S-1': true }, [])).toEqual({ ok: true });
+    expect(canPlaceWindowFan('W-LD-S-1', plan, { 'W-LD-S-1': false }, []).ok).toBe(false);
     expect(canPlaceWindowFan('nope', plan, {}, []).ok).toBe(false);
   });
 });
@@ -55,7 +55,7 @@ describe('yawToDir', () => {
 });
 
 describe('window fan In/Out toggle', () => {
-  const fan = { ...makeFan('window', [0, 0], plan, 'W-B2-S'), id: 'f1' };
+  const fan = { ...makeFan('window', [0, 0], plan, 'W-B2-S-2'), id: 'f1' };
 
   test('a new window fan blows in; toggling negates dir and blows out; toggling again restores it', () => {
     expect(windowFanBlowsIn(fan, plan)).toBe(true);

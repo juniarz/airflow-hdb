@@ -4,6 +4,7 @@
 import raw from '../src/plan/floorplan.json';
 import { validateFloorplan, type Vec2 } from '../src/plan/schema';
 import { wallLength, wallPoint } from '../src/plan/geometry';
+import { windowGroup } from '../src/ui/scenario';
 
 const plan = validateFloorplan(raw);
 
@@ -91,20 +92,36 @@ function draw(): void {
     ctx.stroke();
   }
 
-  // Openings: a bar along the wall, green when initially open, red when closed.
+  // Openings: a bar along the wall, green when initially open, red when closed. Panels of one window
+  // are drawn with a small gap between them and labelled by number; the window id is drawn once.
   ctx.lineCap = 'butt';
+  const ids = plan.openings.map((o) => o.id);
+  const parents = new Map<string, { w: (typeof plan.walls)[number]; s0: number; s1: number }>();
   for (const o of plan.openings) {
     const w = plan.walls.find((x) => x.id === o.wallId)!;
+    const group = windowGroup(o.id, ids);
+    const panel = group !== o.id;
+    const gap = panel ? 0.02 : 0;
     ctx.beginPath();
-    ctx.moveTo(...P(wallPoint(w, o.offset)));
-    ctx.lineTo(...P(wallPoint(w, o.offset + o.width)));
+    ctx.moveTo(...P(wallPoint(w, o.offset + gap)));
+    ctx.lineTo(...P(wallPoint(w, o.offset + o.width - gap)));
     ctx.strokeStyle = o.initiallyOpen ? 'rgba(0, 170, 0, 0.85)' : 'rgba(220, 0, 0, 0.85)';
     ctx.lineWidth = Math.max(4, w.thickness * s * 0.6);
     ctx.stroke();
     const [mx, my] = P(wallPoint(w, o.offset + o.width / 2));
     ctx.fillStyle = '#063';
     ctx.font = '11px system-ui, sans-serif';
-    ctx.fillText(o.id, mx + 4, my - 4);
+    ctx.fillText(panel ? o.id.slice(group.length + 1) : o.id, mx + 4, my - 4);
+    if (panel) {
+      const g = parents.get(group);
+      if (g) { g.s0 = Math.min(g.s0, o.offset); g.s1 = Math.max(g.s1, o.offset + o.width); }
+      else parents.set(group, { w, s0: o.offset, s1: o.offset + o.width });
+    }
+  }
+  ctx.font = 'bold 11px system-ui, sans-serif';
+  for (const [id, g] of parents) {
+    const [mx, my] = P(wallPoint(g.w, (g.s0 + g.s1) / 2));
+    ctx.fillText(id, mx + 4, my + 16);
   }
 
   // Room names at the vertex average.

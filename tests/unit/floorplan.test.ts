@@ -103,21 +103,65 @@ test('required room ids exist', () => {
   expect(ids.has('aircon_ledge')).toBe(false);
 });
 
+// Owner corrections (phase 2 spec section 1): parent windows as they were traced, before the split.
+const PARENTS = [
+  { id: 'W-MB-S', count: 4, wallId: 'X-N-TOP', offset: 0.79, width: 1.82, sill: 1.0, head: 2.1, openFraction: 0.9, rooms: ['main_bed', 'outside'] },
+  { id: 'W-LD-S', count: 4, wallId: 'X-LD-N', offset: 0.56, width: 2.43, sill: 1.0, head: 2.1, openFraction: 0.9, rooms: ['living_dining', 'outside'] },
+  { id: 'W-B2-S', count: 3, wallId: 'X-N-TOP', offset: 3.66, width: 1.83, sill: 1.0, head: 2.1, openFraction: 0.9, rooms: ['bed2', 'outside'] },
+  { id: 'W-B3-S', count: 3, wallId: 'X-N-TOP', offset: 6.59, width: 1.82, sill: 1.0, head: 2.1, openFraction: 0.9, rooms: ['bed3', 'outside'] },
+  { id: 'G-YARD', count: 3, wallId: 'X-YARD-W', offset: 0.06, width: 2.23, sill: 1.2, head: 2.1, openFraction: 0.9, rooms: ['yard', 'outside'] },
+];
+const panelIds = PARENTS.flatMap((p) => Array.from({ length: p.count }, (_, n) => `${p.id}-${n + 1}`));
+
 test('required opening ids exist', () => {
   const ids = new Set(plan.openings.map((o) => o.id));
   const required = [
-    'W-MB-S', 'W-MB-E', 'W-B2-S', 'W-B3-S', 'W-LD-S', 'W-LD-W', 'W-BATH1', 'W-BATH2', 'G-YARD',
+    ...panelIds, 'W-BATH1', 'W-BATH2',
     'D-MAIN', 'D-MB', 'D-B2', 'D-B3', 'D-BATH1', 'D-BATH2', 'D-SHELTER', 'D-YARD',
   ];
   for (const id of required) expect(ids.has(id), id).toBe(true);
+  expect(plan.openings).toHaveLength(required.length);
 });
 
-test('G-YARD is a full-height grille', () => {
-  const g = plan.openings.find((o) => o.id === 'G-YARD')!;
-  expect(g.kind).toBe('grille');
-  expect(g.sill).toBe(0);
-  expect(g.head).toBe(2.1);
-  expect(g.openFraction).toBe(1);
+test('removed windows and split parents are absent', () => {
+  const ids = new Set(plan.openings.map((o) => o.id));
+  for (const id of ['W-MB-E', 'W-LD-W', ...PARENTS.map((p) => p.id)]) expect(ids.has(id), id).toBe(false);
+});
+
+describe.each(PARENTS)('$id panels', (p) => {
+  const panels = Array.from({ length: p.count }, (_, n) => plan.openings.find((o) => o.id === `${p.id}-${n + 1}`)!);
+
+  test(`${p.count} panels tile the original span in order from the wall's a end`, () => {
+    expect(panels.every(Boolean)).toBe(true);
+    expect(Math.abs(panels.reduce((t, o) => t + o.width, 0) - p.width)).toBeLessThan(1e-6);
+    expect(Math.abs(panels[0].offset - p.offset)).toBeLessThan(1e-6);
+    for (let n = 1; n < panels.length; n++) {
+      expect(Math.abs(panels[n - 1].offset + panels[n - 1].width - panels[n].offset), panels[n].id).toBeLessThan(1e-6);
+    }
+    for (const o of panels) expect(Math.abs(o.width - p.width / p.count), o.id).toBeLessThan(1e-6);
+  });
+
+  test('each panel inherits the parent wall, sill, head, openFraction, rooms and is a window, initially open', () => {
+    for (const o of panels) {
+      expect(o.kind, o.id).toBe('window');
+      expect(o.wallId, o.id).toBe(p.wallId);
+      expect(o.sill, o.id).toBe(p.sill);
+      expect(o.head, o.id).toBe(p.head);
+      expect(o.openFraction, o.id).toBe(p.openFraction);
+      expect(o.rooms, o.id).toEqual(p.rooms);
+      expect(o.initiallyOpen, o.id).toBe(true);
+    }
+  });
+});
+
+test('G-YARD panels are windows: sill 1.2, head 2.1, openFraction 0.9', () => {
+  for (const n of [1, 2, 3]) {
+    const g = plan.openings.find((o) => o.id === `G-YARD-${n}`)!;
+    expect(g.kind).toBe('window');
+    expect(g.sill).toBe(1.2);
+    expect(g.head).toBe(2.1);
+    expect(g.openFraction).toBe(0.9);
+  }
 });
 
 test('initial state: D-SHELTER, D-BATH1, D-BATH2 closed, all others open', () => {

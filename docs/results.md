@@ -17,43 +17,41 @@ The app tries 0.1 m first and falls back to 0.125 m when it cannot keep up. **Ch
 
 ## Per-room results
 
-Mean over the last 2 simulated seconds, after 20 simulated seconds of the preset, at the app configuration (dx 0.125 m, margin 6 m). Speed is the mean over the 1.1 m slice. Re-measured after the thin-wall voxelization fix, so the main bedroom's door wall (I-MB-DOOR) now exists at 0.125 m and D-MB carries the bedroom's corridor flow (SW 4.93 m3/s from the corridor into the bedroom, NE 4.47 m3/s from the bedroom into the corridor).
+Mean over the last 2 simulated seconds, after 20 simulated seconds of the preset, at the app configuration (dx 0.125 m, margin 6 m). Speed is the mean over the 1.1 m slice. Re-measured after the owner's floorplan corrections: W-MB-E and W-LD-W removed (solid wall), the south windows and the yard opening split into panels, and G-YARD a window (sill 1.2 m) instead of a full-height grille. D-MB carries the main bedroom's flow from the corridor in both presets (SW 1.20 m3/s, NE 1.71 m3/s), which leaves through the bedroom's south windows.
 
 > **ACH is exaggerated.** The model has no space above the building, so wind is forced through the flat. Compare rooms relative to each other, not with the 5 and 20 ACH rating thresholds.
 
 | Room | SW m/s | SW ACH | NE m/s | NE ACH |
 |---|---|---|---|---|
-| Main bedroom | 1.68 | 861 | 2.26 | 1003 |
-| Bedroom 2 | 0.86 | 420 | 0.54 | 97 |
-| Bedroom 3 | 0.86 | 500 | 0.57 | 105 |
-| Corridor | 1.55 | 1715 | 2.20 | 1111 |
-| Living / dining | 1.74 | 1193 | 1.90 | 795 |
-| Kitchen | 1.82 | 1201 | 3.18 | 1517 |
-| Service yard | 2.13 | 3290 | 2.28 | 4143 |
-| Bath 1 | 0.02 | 11.9 | 0.01 | 1.3 |
-| Bath 2 | 0.02 | 7.5 | 0.02 | 2.2 |
+| Main bedroom | 0.40 | 109 | 0.50 | 147 |
+| Bedroom 2 | 0.70 | 307 | 0.32 | 94 |
+| Bedroom 3 | 0.99 | 601 | 0.31 | 52 |
+| Corridor | 1.74 | 1679 | 1.02 | 700 |
+| Living / dining | 2.49 | 985 | 1.42 | 457 |
+| Kitchen | 1.40 | 805 | 2.42 | 1163 |
+| Service yard | 2.41 | 2188 | 2.07 | 3181 |
+| Bath 1 | 0.01 | 3.6 | 0.02 | 1.3 |
+| Bath 2 | 0.04 | 6.0 | 0.03 | 1.9 |
 | Household shelter | 0 | 0 | 0 | 0 |
 
-SW is 2.5 m/s from 225 degrees, NE is 3 m/s from 45 degrees. Both baths and the shelter have closed doors; their small vent windows give only a few ACH.
+SW is 2.5 m/s from 225 degrees, NE is 3 m/s from 45 degrees. Both baths and the shelter have closed doors; their small vent windows give only a few ACH. The main bedroom lost most of its through-flow with W-MB-E gone: it now has only its south windows and the door.
 
 ## Exterior opening flows
 
-m3/s, positive = into the flat, mean over the last 2 simulated seconds (4 samples).
+m3/s, positive = into the flat, mean over the last 2 simulated seconds (6 samples). Panelled windows show the sum of their panels, with the per-panel values after it (panel 1 is at the wall's `a` end).
 
 | Opening | SW | NE |
 |---|---|---|
-| W-MB-S (main bed, south) | +5.09 | -6.98 |
-| W-B2-S (bed 2, south) | +3.19 | -0.80 |
-| W-B3-S (bed 3, south) | +3.69 | -0.76 |
-| W-MB-E (main bed, east) | -10.03 | +11.66 |
-| W-LD-S (living, south) | +6.85 | -1.82 |
-| W-LD-W (living, west) | +11.17 | -11.51 |
-| W-BATH1 | +0.01 | 0.00 |
-| W-BATH2 | -0.01 | 0.00 |
-| G-YARD (service yard grille) | -7.93 | +10.00 |
-| D-MAIN (main door) | -12.01 | +0.29 |
+| W-MB-S (main bed, south; 4 panels) | -1.21 (-1.01, -0.15, -0.00, -0.05) | -1.67 (-0.53, -0.45, -0.32, -0.38) |
+| W-B2-S (bed 2, south; 3 panels) | +2.33 (+0.92, +0.91, +0.51) | -0.71 (-0.32, -0.23, -0.16) |
+| W-B3-S (bed 3, south; 3 panels) | +4.44 (+1.71, +1.30, +1.43) | -0.38 (-0.20, -0.12, -0.07) |
+| W-LD-S (living, south; 4 panels) | +10.91 (+2.96, +2.90, +2.84, +2.21) | -4.91 (-1.24, -1.07, -1.43, -1.17) |
+| W-BATH1 | +0.00 | 0.00 |
+| W-BATH2 | +0.00 | 0.00 |
+| G-YARD (service yard window; 3 panels) | -5.28 (-1.43, -2.37, -1.48) | +7.68 (+2.38, +2.61, +2.69) |
+| D-MAIN (main door) | -11.20 | -0.14 |
 
-SW: air enters through the south and west windows and leaves through the main door, yard grille and east window. NE: reversed, with the yard grille the main inlet and the main door close to neutral.
+SW: air enters through the south windows of bedrooms 2 and 3 and the living room and leaves through the main door and the yard window. The main bedroom's south windows are a weak outlet, fed from the corridor through D-MB. NE: reversed, with the yard window the only real inlet and every south window an outlet; the main door is close to neutral.
 
 ## Known limitations
 
