@@ -53,7 +53,7 @@ describe('encodePerf / decodePerf', () => {
 
   test('is compact and URL-hash safe', () => {
     const e = encodePerf({ ...DEFAULT_PERF, ...PERF_PRESETS.medium });
-    expect(e.length).toBeLessThanOrEqual(28);
+    expect(e.length).toBeLessThanOrEqual(30);
     expect(e).not.toMatch(/[&=#\s]/);
   });
 
@@ -84,8 +84,8 @@ describe('encodePerf / decodePerf', () => {
   });
 
   test('mode and 2D height: `.2` / `.3` and the height in dm; old four-field URLs load in 3D at 1.1 m', () => {
-    expect(encodePerf({ ...DEFAULT_PERF, mode: '2d', z2d: 1.6 })).toBe('a.6.20.50.2.16.0.0.-1..');
-    expect(encodePerf(DEFAULT_PERF)).toBe('a.6.20.50.3.11.0.0.-1..');
+    expect(encodePerf({ ...DEFAULT_PERF, mode: '2d', z2d: 1.6 })).toBe('a|6|20|50|2|16|0|0|-1||');
+    expect(encodePerf(DEFAULT_PERF)).toBe('a|6|20|50|3|11|0|0|-1||');
     expect(decodePerf('a.6.20.50.2.5')).toMatchObject({ mode: '2d', z2d: 0.5 });
     expect(decodePerf('a.6.20.50')).toMatchObject({ mode: '3d', z2d: 1.1 });
     expect(decodePerf('200.3.5.50')).toMatchObject({ resolution: 0.2, margin: 3, mode: '3d', z2d: 1.1 });

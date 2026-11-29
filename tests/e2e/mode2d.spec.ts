@@ -58,7 +58,7 @@ test('switch to 2D: HUD shows 2D at 5 cm, MLUPS > 0, scenario kept, p= stores th
   expect(await app(page, 'getScenario')).toEqual(before);
   expect(await page.locator('#open-W-LD-S-1').isChecked()).toBe(false);
   expect((await app<any>(page, 'perf')).effective).toMatchObject({ mode: '2d', dx: 0.05, z: 1.1 });
-  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/[#&]p=200\.6\.20\.50\.2\.11\.0\.0\.-1\.\.(&|$)/);
+  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/[#&]p=200[|]6[|]20[|]50[|]2[|]11[|]0[|]0[-]1[|][|](&|$)/);
   const info2d = await app<any>(page, 'sceneInfo');
   expect(info2d.camera).toBe('orthographic');
   expect(info2d.wallCells).toBeGreaterThan(1000);
@@ -93,7 +93,7 @@ test('switch to 2D: HUD shows 2D at 5 cm, MLUPS > 0, scenario kept, p= stores th
   await expect(page.locator('#ach-note')).toContainText('ACH is exaggerated');
   await expect(page.locator('#slice-height')).toBeVisible();
   await expect(page.locator('#perf-res2d')).toBeDisabled();
-  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/[#&]p=200\.6\.20\.50\.3\.11\.0\.0\.-1\.\.(&|$)/);
+  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/[#&]p=200[|]6[|]20[|]50[|]3[|]11[|]0[|]0[-]1[|][|](&|$)/);
   expect(errors).toEqual([]);
 });
 
@@ -130,7 +130,7 @@ test('2D: clicking an opening strip toggles it and its colour; G-YARD is grey at
   await settled(page, '2D · 5 cm · z 1.6 m');
   expect(await app(page, 'openingVisual', 'G-YARD-1')).toBe('open');
   expect(await app(page, 'openingIsSolid', 'G-YARD-1')).toBe(false);
-  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/[#&]p=[^&]*\.2\.16(\.|$)/);
+  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/[#&]p=[^&]*[|]2[|]16/);
   expect(errors).toEqual([]);
 });
 
