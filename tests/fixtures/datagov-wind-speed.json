@@ -1,0 +1,18 @@
+{
+  "code": 0,
+  "data": {
+    "stations": [
+      {"id": "S108", "deviceId": "S108", "name": "Marina Barrage", "location": {"latitude": 1.2799, "longitude": 103.8703}},
+      {"id": "S109", "deviceId": "S109", "name": "Ang Mo Kio Avenue 5", "location": {"latitude": 1.3793, "longitude": 103.85}}
+    ],
+    "readings": [
+      {
+        "timestamp": "2026-11-29T18:29:00+08:00",
+        "data": [
+          {"stationId": "S108", "value": 1.9},
+          {"stationId": "S109", "value": 2.5}
+        ]
+      }
+    ]
+  }
+}

@@ -8,12 +8,13 @@ import { ACH_2D_NOTE, ACH_CAVEAT, createStatsTable } from './statsTable';
 import { PERF_Z2D, type SimMode } from '../config';
 import { createFansPanel, type FansPanel } from './fansPanel';
 import { createFurniturePanel, type FurniturePanel } from './furniturePanel';
+import { createLiveWindPanel, type LiveWindPanel } from './liveWindPanel';
 import type { FanKind } from '../sim/fans';
 import { WIND_PRESETS, openingPreset, windPreset, type Scenario, type SlotName, type WindPresetName } from './scenario';
 
 export interface PanelHandlers {
-  /** The user asked for a new scenario; the app applies it and calls panel.sync(next). */
-  onScenario(next: Scenario): void;
+  /** The user asked for a new scenario; the app applies it and calls panel.sync(next). `liveWind` is true when the change came from the live-wind panel. */
+  onScenario(next: Scenario, liveWind?: boolean): void;
   onSliceHeight(z: number): void;
   onPlay(playing: boolean): void;
   onSimSpeed(factor: number): void;
@@ -60,6 +61,8 @@ export interface Panel {
    * the stats columns and note, and the ceiling fans' "not simulated in 2D".
    */
   setMode(mode: SimMode, z2d: number): void;
+  /** Turn live-wind auto-refresh on or off. */
+  setLiveWindAutoRefresh(on: boolean): void;
 }
 
 export const SLICE_PRESETS = [0.5, 1.1, 1.6] as const;
@@ -72,7 +75,7 @@ const section = (title: string, ...kids: Node[]) => h('section', {}, h('h2', { t
 
 export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenario, sliceZ: number, on: PanelHandlers): Panel {
   let cur = initial;
-  const emit = (next: Scenario) => on.onScenario(next);
+  const emit = (next: Scenario, liveWind?: boolean) => on.onScenario(next, liveWind);
 
   // Wind
   const degText = h('span', { id: 'wind-deg' });
@@ -91,6 +94,11 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     slider,
     h('div', { className: 'row' }, presetBtn('sw', `SW ${WIND_PRESETS.sw.speed}`), presetBtn('ne', `NE ${WIND_PRESETS.ne.speed}`), presetBtn('calm', `Calm ${WIND_PRESETS.calm.speed}`)),
   );
+
+  // Live wind subsection
+  const liveWind = createLiveWindPanel({
+    onScenario: ({ windFromDeg, windSpeed }) => emit({ ...cur, windFromDeg, windSpeed }, true),
+  });
 
   // Openings
   const list = createOpeningsList(plan, (changes) => emit({ ...cur, open: { ...cur.open, ...changes } }));
@@ -189,7 +197,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
   const achNote = h('p', { id: 'ach-note', className: 'note', text: ACH_CAVEAT });
   const rooms = h('section', {}, roomsTitle, stats.el, achNote);
 
-  root.append(modeSec, simSec, wind, openings, fans.el, furniture.el, scenarios, slice, smoke, arrowSec, coolSec, rooms);
+  root.append(modeSec, simSec, wind, liveWind.el, openings, fans.el, furniture.el, scenarios, slice, smoke, arrowSec, coolSec, rooms);
 
   const panel: Panel = {
     sync(s) {
@@ -201,6 +209,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
       list.sync(s.open);
       fans.sync(s);
       furniture.sync(s);
+      liveWind.sync(s.windFromDeg, s.windSpeed);
     },
     setStats: (st, c) => stats.update(st, c),
     setSmokeNote: (text) => { smokeNote.textContent = text; },
@@ -224,6 +233,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
       loadB.disabled = !f.B;
       swapBtn.disabled = !(f.A && f.B);
     },
+    setLiveWindAutoRefresh: (on) => liveWind.setAutoRefresh(on),
   };
   panel.setSlots({ A: false, B: false });
   panel.setMode('3d', 1.1);

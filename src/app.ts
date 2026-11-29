@@ -271,12 +271,14 @@ async function main(): Promise<void> {
   let simBase = 0; // completed steps at the last reset
   let inFlightSteps = 0;
   const labels = createLabels($('labels'), plan, view);
-  const setScenario = (next: Scenario): void => {
+  const setScenario = (next: Scenario, fromLiveWind?: boolean): void => {
     // during a rebuild the solver is being replaced: the rebuild applies the latest scenario when it finishes
     if (!rebuilding) applyScenario(next, scenario);
     scenario = next;
     panel.sync(next);
     scheduleHash();
+    // A manual wind change turns auto-refresh off.
+    if (!fromLiveWind) panel.setLiveWindAutoRefresh(false);
     if (smoke.mode === 'opening') {
       const op = plan.openings[smoke.opening];
       if (op && (next.open[op.id] ?? op.initiallyOpen) !== smoke.seededOpen) applySmoke();
