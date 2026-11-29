@@ -348,6 +348,7 @@ export class LbmSolver {
         { binding: 4, resource: { buffer: this.fields[1 - p] } },
         { binding: 5, resource: { buffer: idxBuf } },
         { binding: 6, resource: { buffer: rhoBuf } },
+        { binding: 8, resource: { buffer: newTypes } },
       ],
     });
     const linksGroup = d.createBindGroup({

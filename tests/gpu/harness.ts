@@ -1,6 +1,6 @@
 import raw from '../../src/plan/floorplan.json';
 import { validateFloorplan, type Floorplan } from '../../src/plan/schema';
-import { CellType, cellCenter, idx, setOpening, voxelize, type Grid } from '../../src/plan/voxelize';
+import { CellType, cellCenter, idx, openingCells, setOpening, voxelize, type Grid } from '../../src/plan/voxelize';
 import { wallLength } from '../../src/plan/geometry';
 import { fanToGpu, makeFan, type Fan, type FanGpu } from '../../src/sim/fans';
 import { assignWindBoundaries, windVectorPlan } from '../../src/sim/boundaries';
@@ -288,6 +288,30 @@ window.gpuTests = {
       maxRhoError = Number.isFinite(rho) ? Math.max(maxRhoError, Math.abs(rho - 1)) : Infinity;
     }
     return { cells: fluid.length, maxRhoError, rhoMin };
+  },
+
+  /**
+   * Under wind (so rho_bar != 1 around it), close an open window: every cell that becomes SOLID
+   * must hold rho = 1 and u = 0, the SOLID convention.
+   */
+  async closeToSolid(opts: { opening: string; speed: number; fromDeg: number; steps: number }) {
+    const { device, plan, grid, solver } = await flatSim(opts.speed, opts.fromDeg);
+    await run(device, solver, opts.steps);
+    const o = plan.openings.findIndex((x) => x.id === opts.opening);
+    if (o < 0) throw new Error(`no opening ${opts.opening}`);
+    const before = await solver.readCells(openingCells(grid, o));
+    let maxRhoBefore = 0;
+    for (let n = 0; n < before.length / 4; n++) maxRhoBefore = Math.max(maxRhoBefore, Math.abs(before[4 * n + 3] - 1));
+    const { indices, types } = setOpening(grid, plan, o, false);
+    solver.setCellTypes(indices, types);
+    const solid = indices.filter((_, n) => types[n] === CellType.SOLID);
+    const f = await solver.readCells(solid);
+    let maxRhoError = 0, maxU = 0;
+    for (let n = 0; n < solid.length; n++) {
+      maxRhoError = Math.max(maxRhoError, Math.abs(f[4 * n + 3] - 1));
+      maxU = Math.max(maxU, Math.hypot(f[4 * n], f[4 * n + 1], f[4 * n + 2]));
+    }
+    return { cells: solid.length, maxRhoDeviationBefore: maxRhoBefore, maxRhoError, maxU };
   },
 
   async stability(opts: { speed: number; fromDeg: number; steps?: number; seconds?: number; fans?: number; margin?: number; dx?: number }) {

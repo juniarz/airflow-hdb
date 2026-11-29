@@ -282,7 +282,9 @@ fn reinitApplyMain(@builtin(global_invocation_id) gid: vec3<u32>) {
   let n = reinitIdx[k];
   var w = W;
   let N = P.n;
-  let rho = reinitRho[k];
+  // A cell that becomes SOLID keeps the rho = 1, u = 0 convention (see lbm.ts), not rho_bar.
+  // Its neighbours' link slots (reinitLinksMain) still use rho_bar, as they belong to fluid.
+  let rho = select(reinitRho[k], 1.0, newCellType(n) == SOLID);
   let drho = rho - 1.0;
   for (var i = 0u; i < 19u; i++) {
     F[i * N + n] = w[i] * drho;

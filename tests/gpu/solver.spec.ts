@@ -134,3 +134,13 @@ test('stability at the app configuration: dx 0.125, margin 6, SW 2.5 m/s, all op
   expect(Number.isFinite(r.maxIndoorSpeedMs)).toBe(true);
   expect(r.maxSpeedMs).toBeLessThan(15);
 });
+
+test('closing an opening under wind leaves its new SOLID cells at rho = 1, u = 0 (W-LD-W, SW 2.5, 2000 steps)', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.closeToSolid({ opening: 'W-LD-W', speed: 2.5, fromDeg: 225, steps: 2000 }));
+  console.log('closeToSolid', JSON.stringify(r));
+  expect(r.cells).toBeGreaterThan(0);
+  expect(r.maxRhoDeviationBefore).toBeGreaterThan(1e-4); // the old field was not already at rho = 1
+  expect(r.maxRhoError).toBe(0);
+  expect(r.maxU).toBe(0);
+});
