@@ -217,3 +217,24 @@ export function roomStats(
     return { roomId: room.id, meanSpeed, ach, rating };
   });
 }
+
+/**
+ * Cool % per room: the mean cool-air tracer c over the room's FLUID cells of slice k, times 100.
+ * `cSlice` holds nx·ny floats (Tracer.readSlice(k)). Non-finite c counts as 0; a room with no cells gets 0.
+ */
+export function roomCool(plan: Floorplan, g: Grid, cSlice: Float32Array, k: number): Record<string, number> {
+  const plane = g.nx * g.ny;
+  const sum = new Float64Array(plan.rooms.length);
+  const count = new Float64Array(plan.rooms.length);
+  for (let c = 0; c < plane; c++) {
+    const cell = c + k * plane;
+    const r = g.roomId[cell];
+    if (r === 0 || g.cellType[cell] !== CellType.FLUID) continue;
+    const v = cSlice[c];
+    sum[r - 1] += Number.isFinite(v) ? v : 0;
+    count[r - 1]++;
+  }
+  const out: Record<string, number> = {};
+  plan.rooms.forEach((room, r) => { out[room.id] = count[r] > 0 ? (100 * sum[r]) / count[r] : 0; });
+  return out;
+}

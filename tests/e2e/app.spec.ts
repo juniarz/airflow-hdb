@@ -237,6 +237,44 @@ test('aircon: click the floor by a main_bed wall; row lists Low/Med/High; surviv
   await expect(page.locator('#fan-list .fan-level')).toHaveValue('3');
 });
 
+test('cool air: all closed, aircon High in main_bed, Cool air on, 10 s simulated: main_bed Cool % > 5, label shows % cool', async ({ page }) => {
+  test.setTimeout(180_000);
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  await page.locator('#op-allClosed').click(); // still air: the wind would flush main_bed through D-MB and its windows
+  const coolOf = async (room: string) => parseFloat((await page.locator(`#stats tr[data-room="${room}"] td`).nth(4).textContent()) ?? '');
+  /** Unrounded Cool % (the table shows whole percent). */
+  const exactCool = async (room: string) => (await page.evaluate(() => (window as any).__app.cool())).rooms?.[room] ?? 0;
+  await expect(page.locator('#stats thead th').nth(4)).toHaveText('Cool %');
+  await expect(page.locator('#cool-air')).not.toBeChecked();
+  await page.locator('#fan-kind').selectOption('aircon');
+  await page.locator('#fan-add').click();
+  const at = await client(page, 2.9, 2.0);
+  await page.mouse.click(at.x, at.y);
+  const row = page.locator('#fan-list .fan-row');
+  await expect(row).toHaveCount(1);
+  await row.locator('.fan-level').selectOption({ label: 'High' });
+  await page.locator('#cool-air').check();
+  const t0 = parseFloat((await page.locator('#simt').textContent()) ?? '0');
+  await expect
+    .poll(async () => parseFloat((await page.locator('#simt').textContent()) ?? '0'), { timeout: 120_000 })
+    .toBeGreaterThanOrEqual(t0 + 10);
+  await expect.poll(() => exactCool('main_bed'), { timeout: 5_000 }).toBeGreaterThan(5);
+  await expect.poll(() => coolOf('main_bed'), { timeout: 5_000 }).toBeGreaterThanOrEqual(5);
+  console.log('cool e2e', JSON.stringify(await page.evaluate(() => (window as any).__app.cool())), await page.locator('#simt').textContent());
+  expect(await exactCool('bed2')).toBeLessThan(1);
+  await expect(page.locator('.room-label[data-room="main_bed"]')).toContainText('% cool');
+  const cool = await page.evaluate(() => (window as any).__app.cool());
+  expect(cool.active).toBe(true);
+  expect(cool.sources).toBeGreaterThan(0);
+  // Reset clears the dye
+  await page.locator('#reset').click();
+  await expect.poll(async () => (await page.evaluate(() => (window as any).__app.cool())).rooms?.main_bed ?? 0, { timeout: 5_000 }).toBeLessThan(5);
+  expect(errors).toEqual([]);
+});
+
 test('reloading the page restores a toggled window and wind preset', async ({ page }) => {
   await ready(page);
   await page.locator('#preset-ne').click();

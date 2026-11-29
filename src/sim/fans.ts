@@ -190,15 +190,16 @@ export function fanToGpu(f: Fan, g: Grid): FanGpu {
 }
 
 /**
- * Number of lattice points (integer cell coordinates, cell types ignored) inside a rectangular
- * actuator: the kernel's test, |d·normal| in [-0.5, 0.5), d·tangent in [-halfWidth, halfWidth) and
+ * Lattice points (integer cell coordinates, cell types and grid bounds ignored) inside a rectangular
+ * actuator: the kernel's test, d·normal in [-0.5, 0.5), d·tangent in [-halfWidth, halfWidth) and
  * d·bitangent in [-halfHeight, halfHeight), with d = cell - center and bitangent = normal × tangent.
+ * Also the cool-air tracer's source cells (see sourceCells in tracer.ts).
  */
-export function rectCellCount(f: FanGpu): number {
+export function rectCells(f: FanGpu): [number, number, number][] {
   const n = f.normal, t = f.tangent ?? [1, 0, 0], hw = f.halfWidth ?? 0, hh = f.halfHeight ?? 0;
   const b = [n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]];
   const R = Math.ceil(hw + hh + 1);
-  let count = 0;
+  const out: [number, number, number][] = [];
   for (let i = Math.floor(f.center[0]) - R; i <= f.center[0] + R; i++)
     for (let j = Math.floor(f.center[1]) - R; j <= f.center[1] + R; j++)
       for (let k = Math.floor(f.center[2]) - R; k <= f.center[2] + R; k++) {
@@ -207,9 +208,14 @@ export function rectCellCount(f: FanGpu): number {
         if (along < -0.5 || along >= 0.5) continue;
         const s = d[0] * t[0] + d[1] * t[1] + d[2] * t[2];
         const q = d[0] * b[0] + d[1] * b[1] + d[2] * b[2];
-        if (s >= -hw && s < hw && q >= -hh && q < hh) count++;
+        if (s >= -hw && s < hw && q >= -hh && q < hh) out.push([i, j, k]);
       }
-  return count;
+  return out;
+}
+
+/** Number of lattice points inside a rectangular actuator (see rectCells). */
+export function rectCellCount(f: FanGpu): number {
+  return rectCells(f).length;
 }
 
 /**

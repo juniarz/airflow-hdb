@@ -159,3 +159,30 @@ test('closing an opening under wind leaves its new SOLID cells at rho = 1, u = 0
   expect(r.maxRhoError).toBe(0);
   expect(r.maxU).toBe(0);
 });
+
+test('coolRoom: closed main_bed, aircon High, still air, 30 s: main_bed Cool % > 50, bed2 < 1', async ({ page }) => {
+  test.setTimeout(600_000);
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.coolRoom({ seconds: 30, every: 5 }));
+  console.log('coolRoom', JSON.stringify(r));
+  expect(r.sources).toBeGreaterThan(0);
+  expect(r.nonFinite).toBe(0);
+  expect(r.solidNonZero).toBe(0);
+  expect(r.min).toBeGreaterThanOrEqual(0);
+  expect(r.max).toBeLessThanOrEqual(1);
+  expect(r.cool.main_bed).toBeGreaterThan(50);
+  expect(r.cool.bed2).toBeLessThan(1);
+});
+
+test('coolBounds: margin 6, SW 5 m/s, all open, aircon High in living_dining, 20 s: every c finite and in [0, 1]', async ({ page }) => {
+  test.setTimeout(600_000);
+  await open(page);
+  const r = await page.evaluate(() => gpuTests.coolBounds({ seconds: 20, speed: 5, fromDeg: 225, margin: 6, room: 'living_dining' }));
+  console.log('coolBounds', JSON.stringify(r));
+  expect(r.sources).toBeGreaterThan(0);
+  expect(r.fieldNonFinite).toBe(0);
+  expect(r.nonFinite).toBe(0);
+  expect(r.solidNonZero).toBe(0);
+  expect(r.min).toBeGreaterThanOrEqual(0);
+  expect(r.max).toBeLessThanOrEqual(1);
+});

@@ -19,6 +19,8 @@ export interface PanelHandlers {
   /** Smoke mode; `opening` is an index into plan.openings (used when mode is 'opening'). */
   onSmoke(mode: SmokeMode, opening: number): void;
   onArrows(on: boolean): void;
+  /** Cool-air overlay on the slice (off by default). */
+  onCoolAir(on: boolean): void;
   /** Enter (kind) or leave (null) floor-placement mode for a standing or ceiling fan. */
   onPlaceMode(kind: Exclude<FanKind, 'window'> | null): void;
   onAddWindowFan(openingId: string): void;
@@ -34,7 +36,7 @@ export type SmokeMode = 'off' | 'everywhere' | 'opening';
 
 export interface Panel {
   sync(s: Scenario): void;
-  setStats(stats: RoomStat[]): void;
+  setStats(stats: RoomStat[], cool?: Record<string, number> | null): void;
   /** Short note under the smoke controls ('' clears it). */
   setSmokeNote(text: string): void;
   setPlacing: FansPanel['setPlacing'];
@@ -44,6 +46,10 @@ export interface Panel {
 }
 
 export const SLICE_PRESETS = [0.5, 1.1, 1.6] as const;
+
+/** Shown under the Cool air toggle. */
+export const COOL_NOTE =
+  'Blue = share of the air that came from an aircon. Temperature and buoyancy are not modelled: real cool air sinks toward the floor.';
 
 const section = (title: string, ...kids: Node[]) => h('section', {}, h('h2', { text: title }), ...kids);
 
@@ -115,6 +121,13 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
   arrows.addEventListener('change', () => on.onArrows(arrows.checked));
   const smoke = section('Smoke', h('div', { className: 'row' }, ...radios.map((x) => x.label)), h('div', { className: 'row' }, smokeSel), smokeNote);
   const arrowSec = section('Arrows', h('div', { className: 'row' }, h('label', {}, arrows, ' Show on the slice')));
+  const cool = h('input', { type: 'checkbox', id: 'cool-air' });
+  cool.addEventListener('change', () => on.onCoolAir(cool.checked));
+  const coolSec = section(
+    'Cool air',
+    h('div', { className: 'row' }, h('label', {}, cool, ' Cool air on the slice')),
+    h('p', { id: 'cool-note', className: 'note', text: COOL_NOTE }),
+  );
 
   const stats = createStatsTable(plan);
   const sim = createSimControls({ play: on.onPlay, speed: on.onSimSpeed, reset: on.onReset });
@@ -138,7 +151,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     h('div', { className: 'row' }, loadA, loadB, swapBtn),
   );
 
-  root.append(section('Simulation', sim.el), wind, openings, fans.el, scenarios, slice, smoke, arrowSec, section('Rooms (1.1 m)', stats.el, h('p', { id: 'ach-note', className: 'note', text: ACH_CAVEAT })));
+  root.append(section('Simulation', sim.el), wind, openings, fans.el, scenarios, slice, smoke, arrowSec, coolSec, section('Rooms (1.1 m)', stats.el, h('p', { id: 'ach-note', className: 'note', text: ACH_CAVEAT })));
 
   const panel: Panel = {
     sync(s) {
@@ -150,7 +163,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
       list.sync(s.open);
       fans.sync(s);
     },
-    setStats: (st) => stats.update(st),
+    setStats: (st, c) => stats.update(st, c),
     setSmokeNote: (text) => { smokeNote.textContent = text; },
     setPlacing: (k) => fans.setPlacing(k),
     setSelectedFan: (id) => fans.setSelected(id),

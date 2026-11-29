@@ -19,7 +19,8 @@ export function polygonCentroid(p: Vec2[]): Vec2 {
 }
 
 export interface Labels {
-  update(stats: RoomStat[]): void;
+  /** `cool`: Cool % per room id, shown as " · 42% cool" (pass it only while some aircon is on). */
+  update(stats: RoomStat[], cool?: Record<string, number> | null): void;
   /** Reproject every label through the camera; call each frame. */
   frame(): void;
 }
@@ -40,11 +41,12 @@ export function createLabels(overlay: HTMLElement, plan: Floorplan, camera: Pers
     return { el, info, pos: planToWorld([cx, cy, LABEL_HEIGHT]) };
   });
   return {
-    update(stats) {
+    update(stats, cool) {
       stats.forEach((s, i) => {
         const it = items[i];
         if (!it) return;
-        it.info.textContent = `${Math.round(s.ach)} ACH · ${s.rating}`;
+        const c = cool?.[s.roomId];
+        it.info.textContent = `${Math.round(s.ach)} ACH · ${s.rating}${c === undefined ? '' : ` · ${Math.round(c)}% cool`}`;
         it.el.className = `room-label rate-${s.rating}`;
       });
     },

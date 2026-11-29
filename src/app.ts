@@ -6,8 +6,9 @@ import { planToWorld } from './render/coords';
 import { assignWindBoundaries, windVectorPlan } from './sim/boundaries';
 import { LbmSolver } from './sim/lbm';
 import {
-  buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, interfaceIndices, openingFlows, roomStats, sampleIndices,
+  buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, interfaceIndices, openingFlows, roomCool, roomStats, sampleIndices,
 } from './sim/stats';
+import { Tracer } from './sim/tracer';
 import { makeUnits, type Units } from './sim/units';
 import { checkGpuSupport, chooseDx, parseDxOverride } from './gpu';
 import { createScene } from './render/scene';
@@ -124,6 +125,7 @@ async function main(): Promise<void> {
   let g = plannedGrid(perf) ?? (await measureAuto(perf.margin));
   let units = makeUnits(g.dx);
   let solver = await LbmSolver.create(device, g, { units });
+  let tracer = await Tracer.create(device, g, solver, units);
 
   const canvas = $('view') as HTMLCanvasElement;
   const view = await createScene(canvas, plan, g, device);
@@ -157,7 +159,9 @@ async function main(): Promise<void> {
     });
     if (next.fans !== appliedFans) {
       appliedFans = next.fans;
-      solver.setFans(next.fans.map((f) => fanToGpu(f, g)));
+      const gpuFans = next.fans.map((f) => fanToGpu(f, g));
+      solver.setFans(gpuFans);
+      tracer.setSources(gpuFans); // running aircon outlets release cool air
       if (selectedFan !== null && !next.fans.some((f) => f.id === selectedFan)) selectedFan = null;
       view.setFans(next.fans, selectedFan);
     }
@@ -207,6 +211,10 @@ async function main(): Promise<void> {
 
   const sim = { playing: true, speed: 1 };
   let arrowsOn = false;
+  let coolOn = false;
+  /** Latest Cool % per room (null while the tracer is inactive). */
+  let lastCool: Record<string, number> | null = null;
+  const airconOn = (): boolean => scenario.fans.some((f) => f.kind === 'aircon' && f.level > 0);
   let rebuilding = false;
   let simBase = 0; // completed steps at the last reset
   let inFlightSteps = 0;
@@ -230,6 +238,8 @@ async function main(): Promise<void> {
     onReset: () => {
       if (rebuilding) return; // a rebuild starts from rest anyway
       solver.reset();
+      tracer.reset();
+      lastCool = null;
       simBase = pacer.completedSteps + inFlightSteps;
       applyScenario(scenario, null, true);
       if (smoke.mode !== 'off') applySmoke(); // particles from the old flow would otherwise linger
@@ -245,6 +255,7 @@ async function main(): Promise<void> {
       glyphs.setVisible(on);
       if (on && lastSlice && !rebuilding) glyphs.update(lastSlice.data, lastSlice.z, units.uScale);
     },
+    onCoolAir: (on) => { coolOn = on; },
     onPlaceMode: (kind) => setPlacing(kind),
     onAddWindowFan: (openingId) => {
       const r = canPlaceWindowFan(openingId, plan, scenario.open, scenario.fans);
@@ -322,6 +333,8 @@ async function main(): Promise<void> {
       },
       /** Requested and effective performance settings, whether a rebuild is running, and grid rebuilds so far. */
       perf: () => ({ settings: perf, effective: effective(), rebuilding: rebuildBusy, rebuilds: gridRebuilds }),
+      /** Latest Cool % per room id at 1.1 m (null while the tracer is inactive), and whether it is running. */
+      cool: () => ({ rooms: lastCool, active: tracer.active, sources: tracer.sourceCount }),
     };
     (window as unknown as { __debug: unknown }).__debug = {
       particleStats: async () => {
@@ -398,14 +411,18 @@ async function main(): Promise<void> {
   const devHistory: { t: number; flows: Record<string, number>; rooms: ReturnType<typeof roomStats> }[] = [];
   let statsBusy = false, lastStats = -Infinity;
   const refreshStats = async (): Promise<void> => {
-    const sm = samples;
-    // both copies are queued synchronously, right behind the latest steps
-    const [cellsData, sliceData] = await Promise.all([solver.readCells(sm.gather), solver.readSlice(sm.k)]);
+    const sm = samples, tr = tracer, grid = g;
+    // all copies are queued synchronously, right behind the latest steps
+    const [cellsData, sliceData, coolData] = await Promise.all([
+      solver.readCells(sm.gather), solver.readSlice(sm.k), tr.active ? tr.readSlice(sm.k) : null,
+    ]);
     const flows = openingFlows(sm.flux, cellsData.subarray(0, 4 * sm.nFlux), units, g);
     const faceFlow = interfaceFlows(sm.face, cellsData.subarray(4 * sm.nFlux), units);
     const st = roomStats(plan, g, flows, sliceData, sm.k, units, sm.face, faceFlow);
-    panel.setStats(st);
-    labels.update(st);
+    const cool = coolData ? roomCool(plan, grid, coolData, sm.k) : null;
+    lastCool = cool;
+    panel.setStats(st, cool);
+    labels.update(st, airconOn() ? cool : null);
     if (import.meta.env.DEV) {
       // dev hook history: flows by opening id, positive = INTO the flat for exterior openings
       const byId: Record<string, number> = {};
@@ -522,6 +539,7 @@ async function main(): Promise<void> {
     particles.dispose();
     glyphs.dispose();
     slice.dispose();
+    tracer.destroy();
     solver.destroy();
     // 4. voxelize at the new dx and margin (benchmarking Auto if it has to be measured)
     if (!next) next = await measureAuto(want.margin);
@@ -530,6 +548,8 @@ async function main(): Promise<void> {
     units = makeUnits(g.dx);
     // 5. new solver and scene geometry
     solver = await LbmSolver.create(device, g, { units });
+    tracer = await Tracer.create(device, g, solver, units); // starts clean, like the solver
+    lastCool = null;
     view.setGrid(g);
     slice = createSlice(view.scene, g);
     slice.setHeight(sliceZ);
@@ -621,6 +641,7 @@ async function main(): Promise<void> {
         if (steps > 0) {
           solver.step(steps);
           particles.advance(steps);
+          tracer.advance(steps);
           pacer.submitted(steps);
           inFlightSteps += steps;
           const p = pacer;
@@ -647,10 +668,10 @@ async function main(): Promise<void> {
         reading = true;
         lastRead = now;
         const sl = slice, gl = glyphs, k = sl.k, z = sliceZ, uScale = units.uScale;
-        track(solver.readSlice(k)
-          .then((data) => {
+        track(Promise.all([solver.readSlice(k), coolOn ? tracer.readSlice(k) : null])
+          .then(([data, cool]) => {
             if (sl.k !== k) return;
-            sl.update(data, uScale);
+            sl.update(data, uScale, cool);
             lastSlice = { data, z };
             gl.update(data, z, uScale);
           })

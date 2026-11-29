@@ -53,9 +53,24 @@ m3/s, positive = into the flat, mean over the last 2 simulated seconds (6 sample
 
 SW: air enters through the south windows of bedrooms 2 and 3 and the living room and leaves through the main door and the yard window. The main bedroom's south windows are a weak outlet, fed from the corridor through D-MB. NE: reversed, with the yard window the only real inlet and every south window an outlet; the main door is close to neutral.
 
+## Cool air (aircon tracer)
+
+Each running aircon holds its outlet cells at c = 1; a semi-Lagrangian GPU pass (trilinear, SOLID corners read as the cell's own value) carries c with the LBM velocity after every solver batch, in ceil(0.15 · steps) substeps, with an explicit diffusion of D = 0.02 m²/s. Boundary cells hold 0 and the sponge relaxes c by c·(1 − σ) per substep, so outdoor air is clean. Cool % is the mean c × 100 over a room's FLUID cells at 1.1 m.
+
+Closed main bedroom, no wind, aircon High on X-MB-S, dx 0.1 m (GPU test `coolRoom`, extended to 150 s):
+
+| Simulated time | 10 s | 20 s | 30 s | 60 s | 100 s | 110 s | 150 s |
+|---|---|---|---|---|---|---|---|
+| main_bed Cool % | 5.1 | 11.1 | 16.8 | 31.4 | 47.0 | 50.3 | 61.4 |
+
+Bedroom 2 stays at 0. The outlet moves 0.34 m³/s into a 37.3 m³ room, so even perfectly mixed air would only reach 1 − e^(−30·0.34/37.3) ≈ 24% after 30 s; the measured 16.8% is lower because the jet re-ingests some of its own cool air. Half the room's air has passed through the aircon after about 110 s.
+
+Real-time factor at Medium (12.5 cm / 6 m / 20k), headless Chrome: 0.93 with no aircon, 0.90 with an aircon at High (tracer running), 0.86 with the overlay on as well (sample spread about ±0.07). The tracer runs only while an aircon is on or its dye is still in the air; Reset clears it.
+
 ## Known limitations
 
 - The domain is only one storey tall, so wind cannot pass over the building. Outdoor speeds near the building reach about 2 to 2.4x the wind speed, and indoor jets are exaggerated (the flows above are larger than a real flat would see).
 - ACH is exaggerated: the model has no space above the building, so wind is forced through the flat. ACH values are in the hundreds (up to thousands), so the 5 and 20 ACH thresholds rarely discriminate: nearly every ventilated room rates "breezy". Compare rooms relative to each other. The app shows the same caveat under the Rooms table.
 - Real time is just under 1x on this machine (0.94x at 0.125 m), so the simulation runs slightly slower than the clock. It dropped to about 0.4x when another GPU process was active.
 - No thermal effects (no buoyancy, no sun) and no furniture.
+- The cool-air tracer is passive: it marks where the aircon's air goes, not temperature. Real cool air is denser and sinks to the floor, then spreads; here it follows the jet and mixes as if it had the room's temperature, so Cool % near the floor is underestimated and near the ceiling is overestimated.

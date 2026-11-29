@@ -8,6 +8,8 @@ import { assignWindBoundaries, windVectorPlan } from '../../src/sim/boundaries';
 import { LbmSolver, type SolverParams } from '../../src/sim/lbm';
 import { buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, interfaceIndices, openingFlows, roomStats, sampleIndices } from '../../src/sim/stats';
 import { makeUnits, type Units } from '../../src/sim/units';
+import { Tracer, sourceCells } from '../../src/sim/tracer';
+import { roomCool } from '../../src/sim/stats';
 
 declare global {
   interface Window {
@@ -166,6 +168,69 @@ function placeStanding(grid: Grid, plan: Floorplan, roomId: string, minClear: nu
     }
   }
   throw new Error(`placeStanding: no spot in ${roomId} with ${minClear} m clear`);
+}
+
+/**
+ * An aircon on a wall of room `roomId`: wall-snaps a click 0.3 m off each wall midpoint (both sides) and
+ * keeps the placeable one inside the room with the most FLUID run ahead along its horizontal direction.
+ */
+function pickAircon(grid: Grid, plan: Floorplan, roomId: string): { fan: Fan; wall: string; clearM: number } {
+  const room = plan.rooms.find((r) => r.id === roomId)!;
+  const cellOf = (x: number, y: number, z: number): [number, number, number] =>
+    [Math.floor((x + grid.margin) / grid.dx), Math.floor((y + grid.margin) / grid.dx), Math.floor(z / grid.dx) + 1];
+  const fluid = (i: number, j: number, k: number) =>
+    i >= 0 && j >= 0 && k >= 0 && i < grid.nx && j < grid.ny && k < grid.nz && grid.cellType[idx(grid, i, j, k)] === CellType.FLUID;
+  let best: { fan: Fan; wall: string; clearM: number } | undefined;
+  for (const w of plan.walls) {
+    const len = wallLength(w);
+    if (len < 0.8) continue;
+    const ux = (w.b[0] - w.a[0]) / len, uy = (w.b[1] - w.a[1]) / len;
+    for (const side of [1, -1]) {
+      const off = w.thickness / 2 + 0.3;
+      const at: [number, number] = [(w.a[0] + w.b[0]) / 2 - uy * side * off, (w.a[1] + w.b[1]) / 2 + ux * side * off];
+      if (!pointInPolygon(at, room.polygon) || !canPlaceFan('aircon', at, plan, grid).ok) continue;
+      const fan: Fan = makeFan('aircon', at, plan);
+      if (!pointInPolygon([fan.pos[0], fan.pos[1]], room.polygon)) continue;
+      const h = Math.hypot(fan.dir[0], fan.dir[1]);
+      let n = 0;
+      for (;;) {
+        const d = (n + 1) * grid.dx;
+        const [i, j, k] = cellOf(fan.pos[0] + (fan.dir[0] / h) * d, fan.pos[1] + (fan.dir[1] / h) * d, fan.pos[2]);
+        if (!fluid(i, j, k)) break;
+        n++;
+      }
+      const clearM = n * grid.dx;
+      const wall = nearestWallFace(at, plan, AIRCON.snap)!.wall.id; // the wall it snapped to
+      if (!best || clearM > best.clearM) best = { fan, wall, clearM };
+    }
+  }
+  if (!best) throw new Error(`pickAircon: no ${roomId} wall accepts an aircon`);
+  return best;
+}
+
+/** Solver + tracer in app-sized batches: step(batch) then tracer.advance(batch), waiting every few batches. */
+async function runTraced(device: GPUDevice, solver: LbmSolver, tracer: Tracer, steps: number, batch = 64, awaitEvery = 8) {
+  let n = 0;
+  for (let done = 0; done < steps; done += batch) {
+    const s = Math.min(batch, steps - done);
+    solver.step(s);
+    tracer.advance(s);
+    if (++n % awaitEvery === 0) await device.queue.onSubmittedWorkDone();
+  }
+  await device.queue.onSubmittedWorkDone();
+}
+
+/** Tracer values over non-SOLID cells: count of non-finite, min, max. */
+function scanC(grid: Grid, c: Float32Array) {
+  let nonFinite = 0, min = Infinity, max = -Infinity, solidNonZero = 0;
+  for (let n = 0; n < c.length; n++) {
+    if (grid.cellType[n] === CellType.SOLID) { if (c[n] !== 0) solidNonZero++; continue; }
+    const v = c[n];
+    if (!Number.isFinite(v)) { nonFinite++; continue; }
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  return { nonFinite, min, max, solidNonZero };
 }
 
 function emptyGrid(nx: number, ny: number, nz: number): Grid {
@@ -415,36 +480,9 @@ window.gpuTests = {
       const { indices, types } = setOpening(grid, plan, o, false);
       solver.setCellTypes(indices, types);
     });
-    const room = plan.rooms.find((r) => r.id === 'main_bed')!;
+    const best = pickAircon(grid, plan, 'main_bed');
     const cellOf = (x: number, y: number, z: number): [number, number, number] =>
       [Math.floor((x + grid.margin) / grid.dx), Math.floor((y + grid.margin) / grid.dx), Math.floor(z / grid.dx) + 1];
-    const fluid = (i: number, j: number, k: number) =>
-      i >= 0 && j >= 0 && k >= 0 && i < grid.nx && j < grid.ny && k < grid.nz && grid.cellType[idx(grid, i, j, k)] === CellType.FLUID;
-    let best: { fan: Fan; wall: string; clearM: number } | undefined;
-    for (const w of plan.walls) {
-      const len = wallLength(w);
-      if (len < 0.8) continue;
-      const ux = (w.b[0] - w.a[0]) / len, uy = (w.b[1] - w.a[1]) / len;
-      for (const side of [1, -1]) {
-        const off = w.thickness / 2 + 0.3;
-        const at: [number, number] = [(w.a[0] + w.b[0]) / 2 - uy * side * off, (w.a[1] + w.b[1]) / 2 + ux * side * off];
-        if (!pointInPolygon(at, room.polygon) || !canPlaceFan('aircon', at, plan, grid).ok) continue;
-        const fan: Fan = makeFan('aircon', at, plan);
-        if (!pointInPolygon([fan.pos[0], fan.pos[1]], room.polygon)) continue;
-        const h = Math.hypot(fan.dir[0], fan.dir[1]);
-        let n = 0;
-        for (;;) {
-          const d = (n + 1) * grid.dx;
-          const [i, j, k] = cellOf(fan.pos[0] + (fan.dir[0] / h) * d, fan.pos[1] + (fan.dir[1] / h) * d, fan.pos[2]);
-          if (!fluid(i, j, k)) break;
-          n++;
-        }
-        const clearM = n * grid.dx;
-        const wall = nearestWallFace(at, plan, AIRCON.snap)!.wall.id; // the wall it snapped to
-        if (!best || clearM > best.clearM) best = { fan, wall, clearM };
-      }
-    }
-    if (!best) throw new Error('airconJet: no main_bed wall accepts an aircon');
     const { fan } = best;
     const gpu0 = fanToGpu(fan, grid);
     const p = fan.pos.map((v, a) => v + fan.dir[a] * opts.ahead) as [number, number, number];
@@ -633,6 +671,91 @@ window.gpuTests = {
       t: solver.t, changedCells, nonFiniteMid: mid.nonFinite, maxSpeedMidMs: mid.maxU * units.uScale,
       nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale,
     };
+  },
+  /**
+   * Cool-air tracer in a closed room: dx 0.1, margin 3, no wind, every opening closed, aircon `level` on
+   * the main_bed wall pickAircon chooses; solver and tracer advanced together in 64-step batches.
+   * Cool % per room at 1.1 m every `every` simulated seconds up to `seconds`.
+   */
+  async coolRoom(opts: { seconds: number; every?: number; level?: 1 | 2 | 3 }) {
+    const device = await getDevice();
+    const plan = validateFloorplan(raw);
+    const grid = voxelize(plan, 0.1, 3);
+    const units = makeUnits(grid.dx);
+    const solver = await LbmSolver.create(device, grid, { units });
+    plan.openings.forEach((op, o) => {
+      if (!op.initiallyOpen) return;
+      const { indices, types } = setOpening(grid, plan, o, false);
+      solver.setCellTypes(indices, types);
+    });
+    const { fan, wall } = pickAircon(grid, plan, 'main_bed');
+    const gpu = [fanToGpu({ ...fan, level: opts.level ?? 3 }, grid)];
+    solver.setFans(gpu);
+    const tracer = await Tracer.create(device, grid, solver, units);
+    tracer.setSources(gpu);
+    const k = heightToK(grid, 1.1);
+    const every = opts.every ?? 10;
+    const series: { t: number; main_bed: number; bed2: number }[] = [];
+    let cool: Record<string, number> = {};
+    for (let t = every; t <= opts.seconds + 1e-9; t += every) {
+      await runTraced(device, solver, tracer, Math.round(every * units.stepsPerSecond));
+      cool = roomCool(plan, grid, await tracer.readSlice(k), k);
+      series.push({ t, main_bed: +cool.main_bed.toFixed(2), bed2: +cool.bed2.toFixed(3) });
+    }
+    const r = scanC(grid, await tracer.read());
+    // 3D mean over main_bed FLUID cells, for comparison with the 1.1 m slice
+    const all = await tracer.read();
+    const mb = plan.rooms.findIndex((x) => x.id === 'main_bed') + 1;
+    let sum = 0, n = 0;
+    for (let c = 0; c < all.length; c++) if (grid.roomId[c] === mb && grid.cellType[c] === CellType.FLUID) { sum += all[c]; n++; }
+    // Diagnostics: the outlet's volume flow (mean u·dir over the source cells x the 0.8 x 0.15 m outlet
+    // area) and main_bed's FLUID volume, whose ratio is the expected initial fill rate.
+    const srcCells = sourceCells(gpu, grid);
+    const fs = await solver.readCells(srcCells);
+    let un = 0;
+    for (let q = 0; q < srcCells.length; q++) un += fs[4 * q] * gpu[0].normal[0] + fs[4 * q + 1] * gpu[0].normal[1] + fs[4 * q + 2] * gpu[0].normal[2];
+    const outletFlowM3s = (un / srcCells.length) * units.uScale * AIRCON.width * AIRCON.height;
+    const roomVolumeM3 = n * grid.dx ** 3;
+    const out = {
+      t: solver.t, wall, fanPos: fan.pos, sources: tracer.sourceCount, k, series,
+      outletFlowM3s: +outletFlowM3s.toFixed(3), roomVolumeM3: +roomVolumeM3.toFixed(2),
+      fillPctPerS: +((100 * outletFlowM3s) / roomVolumeM3).toFixed(3),
+      cool: Object.fromEntries(Object.entries(cool).map(([id, v]) => [id, +v.toFixed(3)])),
+      mainBed3dPct: +(100 * sum / n).toFixed(2), ...r,
+    };
+    tracer.destroy();
+    solver.destroy();
+    return out;
+  },
+
+  /** Tracer bounds under wind: margin `margin`, SW `speed` m/s, all open, aircon High in `room`, `seconds` simulated. */
+  async coolBounds(opts: { seconds: number; speed: number; fromDeg: number; margin: number; room: string; dx?: number }) {
+    const { device, plan, grid, units, solver } = await flatSim(opts.speed, opts.fromDeg, true, opts.margin, opts.dx ?? 0.1);
+    const { fan, wall } = pickAircon(grid, plan, opts.room);
+    const gpu = [fanToGpu({ ...fan, level: 3 }, grid)];
+    solver.setFans(gpu);
+    const tracer = await Tracer.create(device, grid, solver, units);
+    tracer.setSources(gpu);
+    const checks: ReturnType<typeof scanC>[] = [];
+    const chunkS = opts.seconds / 4;
+    for (let q = 0; q < 4; q++) {
+      await runTraced(device, solver, tracer, Math.round(chunkS * units.stepsPerSecond));
+      checks.push(scanC(grid, await tracer.read()));
+    }
+    const k = heightToK(grid, 1.1);
+    const cool = roomCool(plan, grid, await tracer.readSlice(k), k);
+    const field = scan(grid, await solver.readField());
+    const out = {
+      t: solver.t, wall, sources: tracer.sourceCount,
+      nonFinite: checks.reduce((a, c) => a + c.nonFinite, 0),
+      min: Math.min(...checks.map((c) => c.min)), max: Math.max(...checks.map((c) => c.max)),
+      solidNonZero: checks.reduce((a, c) => a + c.solidNonZero, 0),
+      fieldNonFinite: field.nonFinite, maxSpeedMs: field.maxU * units.uScale,
+      cool: Object.fromEntries(Object.entries(cool).map(([id, v]) => [id, +v.toFixed(2)])),
+    };
+    tracer.destroy();
+    solver.destroy();
+    return out;
   },
 };
 window.gpuReady = true;

@@ -23,10 +23,12 @@ Open the URL Vite prints.
 - **Simulation**: pause/play, reset, simulation speed.
 - **Wind**: drag the compass dial for direction, slider for speed (0 to 5 m/s), or the SW / NE / Calm presets.
 - **Openings**: tick windows and doors open or closed, or use All open / All closed / Night. Clicking an opening in the 3D view toggles it too.
-- **Fans**: add standing or ceiling fans (then click the floor), or window fans on an open window. Each row sets speed, tilt (standing) or In/Out (window); drag a standing fan's arrow tip to aim it.
+- **Fans**: add standing or ceiling fans (then click the floor), window fans on an open window, or a wall-mounted aircon (click the floor next to a wall inside a room). Each row sets speed, tilt (standing) or In/Out (window); drag a standing fan's arrow tip to aim it.
 - **Scenarios**: save the current setup into slot A or B, load or swap them.
 - **Slice height**, **Smoke** (particles from everywhere or from one opening) and **Arrows** on the slice.
-- **Rooms**: mean speed, air changes per hour (ACH) and a rating at 1.1 m.
+- **Cool air**: tints the slice blue by the share of the air that came out of a running aircon.
+- **Rooms**: mean speed, air changes per hour (ACH), a rating and **Cool %** at 1.1 m. While an aircon
+  is on, the room labels also show "· N% cool".
 - Drag to orbit the camera, scroll to zoom.
 
 The URL hash holds the current scenario (wind, openings, fans, and the A/B slots) and the
@@ -51,6 +53,15 @@ The **Performance** section trades accuracy for speed:
 - The HUD shows the grid spacing, margin and particle count in effect.
 - `?dx=0.1`, `0.125`, `0.15` or `0.2` in the URL query overrides the resolution at start-up.
 - The 2D resolution control is disabled until 2D mode exists.
+
+## Cool air
+
+Each running aircon releases a passive "cool air" dye: its outlet cells are held at c = 1, the
+simulated airflow carries the dye (a semi-Lagrangian GPU pass after every batch of solver steps,
+plus a small diffusion of 0.02 m²/s) and outdoor air is clean (boundaries and the sponge remove
+it). **Cool %** is the mean of c over a room's air at 1.1 m, so it says what share of the room's
+air passed through an aircon, not how cold the room is. Temperature and buoyancy are not modelled,
+so the dye does not sink the way real cool air does. Reset clears it.
 
 ## Tests
 

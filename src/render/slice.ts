@@ -18,6 +18,18 @@ export const STOPS: [number, RGB][] = [
 ];
 export const SPEED_MAX = 4; // m/s at the top of the ramp
 const SOLID_RGB: RGB = [0.45, 0.45, 0.48];
+/** Cool-air overlay: colour at c = 1 (sRGB), and the pale base the speed colours are washed toward. */
+export const COOL_RGB: RGB = [0.05, 0.3, 1.0];
+const COOL_BASE: RGB = [0.93, 0.93, 0.9];
+const COOL_WASH = 0.75;
+
+/** `base` blended toward COOL_RGB by c (clamped to [0, 1]; non-finite c counts as 0). */
+export function coolBlend(base: RGB, c: number): RGB {
+  const f = Number.isFinite(c) ? Math.min(1, Math.max(0, c)) : 0;
+  if (f === 0) return base;
+  if (f === 1) return COOL_RGB;
+  return [base[0] + f * (COOL_RGB[0] - base[0]), base[1] + f * (COOL_RGB[1] - base[1]), base[2] + f * (COOL_RGB[2] - base[2])];
+}
 
 /** Speed (m/s) to display (sRGB) RGB in [0, 1]: 0 -> blue, >= 4 m/s -> red. */
 export function speedColor(ms: number): RGB {
@@ -31,7 +43,11 @@ export function speedColor(ms: number): RGB {
 
 export interface Slice {
   setHeight(z: number): void;
-  update(data: Float32Array, uScale: number): void;
+  /**
+   * Repaints from a solver slice (4 floats per cell). With `cool` (Tracer.readSlice, nx·ny floats) the
+   * cool-air overlay is drawn: speed colours washed pale, then blended toward blue by c.
+   */
+  update(data: Float32Array, uScale: number, cool?: Float32Array | null): void;
   mesh: Mesh;
   /** Grid row the slice shows; read this row with solver.readSlice(k). */
   readonly k: number;
@@ -91,12 +107,18 @@ export function createSlice(scene: Scene, g: Grid): Slice {
       k = heightToK(g, z);
       place();
     },
-    update(data: Float32Array, uScale: number) {
+    update(data: Float32Array, uScale: number, cool?: Float32Array | null) {
       if (data.length < plane * 4) throw new RangeError(`slice update: ${data.length} floats, need ${plane * 4}`);
+      if (cool && cool.length < plane) throw new RangeError(`slice update: ${cool.length} tracer values, need ${plane}`);
       const base = k * plane;
       for (let c = 0; c < plane; c++) {
         if (g.cellType[base + c] === CellType.SOLID) { paint(c, SOLID_RGB); continue; }
-        paint(c, speedColor(Math.hypot(data[4 * c], data[4 * c + 1], data[4 * c + 2]) * uScale));
+        const rgb = speedColor(Math.hypot(data[4 * c], data[4 * c + 1], data[4 * c + 2]) * uScale);
+        if (!cool) { paint(c, rgb); continue; }
+        const washed: RGB = [
+          rgb[0] + COOL_WASH * (COOL_BASE[0] - rgb[0]), rgb[1] + COOL_WASH * (COOL_BASE[1] - rgb[1]), rgb[2] + COOL_WASH * (COOL_BASE[2] - rgb[2]),
+        ];
+        paint(c, coolBlend(washed, cool[c]));
       }
       tex.needsUpdate = true;
     },

@@ -221,6 +221,11 @@ export class LbmSolver {
     return this.types;
   }
 
+  /** Per-cell sponge sigma (f32, 0 outside the sponge). Read-only for other passes (the cool-air tracer). */
+  get spongeBuffer(): GPUBuffer {
+    return this.sponge;
+  }
+
   get t(): number {
     return this.time;
   }
