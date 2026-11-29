@@ -17,19 +17,21 @@ The app tries 0.1 m first and falls back to 0.125 m when it cannot keep up. **Ch
 
 ## Per-room results
 
-Mean over the last 2 simulated seconds, after 20 simulated seconds of the preset. Speed is the mean over the 1.1 m slice.
+Mean over the last 2 simulated seconds, after 20 simulated seconds of the preset, at the app configuration (dx 0.125 m, margin 6 m). Speed is the mean over the 1.1 m slice. Re-measured after the thin-wall voxelization fix, so the main bedroom's door wall (I-MB-DOOR) now exists at 0.125 m and D-MB carries the bedroom's corridor flow (SW 4.93 m3/s from the corridor into the bedroom, NE 4.47 m3/s from the bedroom into the corridor).
+
+> **ACH is exaggerated.** The model has no space above the building, so wind is forced through the flat. Compare rooms relative to each other, not with the 5 and 20 ACH rating thresholds.
 
 | Room | SW m/s | SW ACH | NE m/s | NE ACH |
 |---|---|---|---|---|
-| Main bedroom | 1.54 | 897 | 2.47 | 1018 |
-| Bedroom 2 | 0.96 | 459 | 0.53 | 148 |
-| Bedroom 3 | 0.87 | 513 | 0.70 | 198 |
-| Corridor | 1.50 | 1817 | 1.87 | 1336 |
-| Living / dining | 1.89 | 1197 | 1.80 | 783 |
-| Kitchen | 1.86 | 1212 | 3.10 | 1520 |
-| Service yard | 2.21 | 3338 | 2.29 | 4166 |
-| Bath 1 | 0.02 | 5.8 | 0.01 | 1.7 |
-| Bath 2 | 0.01 | 4.8 | 0.02 | 2.8 |
+| Main bedroom | 1.68 | 861 | 2.26 | 1003 |
+| Bedroom 2 | 0.86 | 420 | 0.54 | 97 |
+| Bedroom 3 | 0.86 | 500 | 0.57 | 105 |
+| Corridor | 1.55 | 1715 | 2.20 | 1111 |
+| Living / dining | 1.74 | 1193 | 1.90 | 795 |
+| Kitchen | 1.82 | 1201 | 3.18 | 1517 |
+| Service yard | 2.13 | 3290 | 2.28 | 4143 |
+| Bath 1 | 0.02 | 11.9 | 0.01 | 1.3 |
+| Bath 2 | 0.02 | 7.5 | 0.02 | 2.2 |
 | Household shelter | 0 | 0 | 0 | 0 |
 
 SW is 2.5 m/s from 225 degrees, NE is 3 m/s from 45 degrees. Both baths and the shelter have closed doors; their small vent windows give only a few ACH.
@@ -40,22 +42,22 @@ m3/s, positive = into the flat, mean over the last 2 simulated seconds (4 sample
 
 | Opening | SW | NE |
 |---|---|---|
-| W-MB-S (main bed, south) | +4.83 | -6.38 |
-| W-B2-S (bed 2, south) | +3.50 | -1.13 |
-| W-B3-S (bed 3, south) | +3.78 | -1.50 |
-| W-MB-E (main bed, east) | -10.45 | +11.84 |
-| W-LD-S (living, south) | +6.90 | -1.50 |
-| W-LD-W (living, west) | +11.43 | -11.39 |
+| W-MB-S (main bed, south) | +5.09 | -6.98 |
+| W-B2-S (bed 2, south) | +3.19 | -0.80 |
+| W-B3-S (bed 3, south) | +3.69 | -0.76 |
+| W-MB-E (main bed, east) | -10.03 | +11.66 |
+| W-LD-S (living, south) | +6.85 | -1.82 |
+| W-LD-W (living, west) | +11.17 | -11.51 |
 | W-BATH1 | +0.01 | 0.00 |
 | W-BATH2 | -0.01 | 0.00 |
-| G-YARD (service yard grille) | -8.05 | +10.05 |
-| D-MAIN (main door) | -12.03 | +0.28 |
+| G-YARD (service yard grille) | -7.93 | +10.00 |
+| D-MAIN (main door) | -12.01 | +0.29 |
 
 SW: air enters through the south and west windows and leaves through the main door, yard grille and east window. NE: reversed, with the yard grille the main inlet and the main door close to neutral.
 
 ## Known limitations
 
 - The domain is only one storey tall, so wind cannot pass over the building. Outdoor speeds near the building reach about 2 to 2.4x the wind speed, and indoor jets are exaggerated (the flows above are larger than a real flat would see).
-- ACH values are in the hundreds (up to thousands), so the 5 and 20 ACH thresholds rarely discriminate: nearly every ventilated room rates "breezy".
+- ACH is exaggerated: the model has no space above the building, so wind is forced through the flat. ACH values are in the hundreds (up to thousands), so the 5 and 20 ACH thresholds rarely discriminate: nearly every ventilated room rates "breezy". Compare rooms relative to each other. The app shows the same caveat under the Rooms table.
 - Real time is just under 1x on this machine (0.94x at 0.125 m), so the simulation runs slightly slower than the clock. It dropped to about 0.4x when another GPU process was active.
 - No thermal effects (no buoyancy, no sun) and no furniture.
