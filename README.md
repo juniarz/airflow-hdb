@@ -1,0 +1,63 @@
+# HDB flat airflow simulator
+
+A browser 3D airflow simulator for a typical HDB flat. A WebGPU lattice-Boltzmann
+(D3Q19) solver runs live on the floor plan; you change the wind, open or close windows
+and doors, add fans, and watch the flow and per-room ventilation update.
+
+## Requirements
+
+- Node 22
+- Chrome with WebGPU, on Apple Silicon (the only setup it has been tested on)
+
+## Run
+
+```sh
+npm install
+npm run dev
+```
+
+Open the URL Vite prints.
+
+## Controls
+
+- **Simulation**: pause/play, reset, simulation speed.
+- **Wind**: drag the compass dial for direction, slider for speed (0 to 5 m/s), or the SW / NE / Calm presets.
+- **Openings**: tick windows and doors open or closed, or use All open / All closed / Night. Clicking an opening in the 3D view toggles it too.
+- **Fans**: add standing or ceiling fans (then click the floor), or window fans on an open window. Each row sets speed, tilt (standing) or In/Out (window); drag a standing fan's arrow tip to aim it.
+- **Scenarios**: save the current setup into slot A or B, load or swap them.
+- **Slice height**, **Smoke** (particles from everywhere or from one opening) and **Arrows** on the slice.
+- **Rooms**: mean speed, air changes per hour (ACH) and a rating at 1.1 m.
+- Drag to orbit the camera, scroll to zoom.
+
+The app picks a 10 cm or 12.5 cm grid from a quick GPU benchmark. Force one with
+`?dx=0.1` or `?dx=0.125` in the URL.
+
+The URL hash holds the current scenario (wind, openings, fans, and the A/B slots), so a
+reload or a shared link restores it.
+
+## Tests
+
+```sh
+npm test           # unit tests (Vitest)
+npm run test:gpu   # solver tests in headless Chrome with WebGPU
+npm run test:e2e   # app tests in headless Chrome
+```
+
+The GPU and e2e suites take several minutes and start a Vite server on port 5179
+(an already running one on that port is reused).
+
+## Debug overlay
+
+`debug/overlay.html` (open it through the dev server) draws the traced plan over a
+reference image of the floor plan. It needs `debug/plan-ref.png`, which is deliberately
+not in the repository because the source drawing is copyrighted. Supply your own.
+
+## Floor plan data
+
+`src/plan/floorplan.json` describes walls, openings and rooms. Wall ids are named by
+their position on the drawing, whose top edge faces south, so `X-N-TOP` is the south facade.
+
+## Results and limitations
+
+See [docs/results.md](docs/results.md) for measured performance, per-room results and
+known limitations (notably, ACH is exaggerated because the model is one storey tall).
