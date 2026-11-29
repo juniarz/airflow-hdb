@@ -160,7 +160,10 @@ test('closing an opening under wind leaves its new SOLID cells at rho = 1, u = 0
   expect(r.maxU).toBe(0);
 });
 
-test('coolRoom: closed main_bed, aircon High, still air, 30 s: main_bed Cool % > 50, bed2 < 1', async ({ page }) => {
+// Threshold from the mixing estimate: the calibrated High outlet moves ~0.34 m3/s into main_bed's ~37 m3 of air,
+// so even instant perfect mixing gives at most 1 - exp(-30 * 0.34 / 37) ~ 24% after 30 s (measured 16.8%,
+// lower because the jet re-entrains its own cool air). The plan's original > 50% was physically unreachable.
+test('coolRoom: closed main_bed, aircon High, still air, 30 s: main_bed Cool % > 10, bed2 < 1', async ({ page }) => {
   test.setTimeout(600_000);
   await open(page);
   const r = await page.evaluate(() => gpuTests.coolRoom({ seconds: 30, every: 5 }));
@@ -170,7 +173,7 @@ test('coolRoom: closed main_bed, aircon High, still air, 30 s: main_bed Cool % >
   expect(r.solidNonZero).toBe(0);
   expect(r.min).toBeGreaterThanOrEqual(0);
   expect(r.max).toBeLessThanOrEqual(1);
-  expect(r.cool.main_bed).toBeGreaterThan(50);
+  expect(r.cool.main_bed).toBeGreaterThan(10);
   expect(r.cool.bed2).toBeLessThan(1);
 });
 
