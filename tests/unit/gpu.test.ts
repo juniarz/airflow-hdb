@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { checkGpuSupport, chooseDx } from '../../src/gpu';
+import { checkGpuSupport, chooseDx, gpuUnavailableReason } from '../../src/gpu';
 import { speedColor } from '../../src/render/slice';
 
 const fakeAdapter = (maxStorageBufferBindingSize: number, maxBufferSize = maxStorageBufferBindingSize) =>
@@ -51,4 +51,20 @@ test('speedColor(0) is blue-dominant, speedColor(3) is red-dominant', () => {
     expect(v).toBeGreaterThanOrEqual(0);
     expect(v).toBeLessThanOrEqual(1);
   }
+});
+
+describe('gpuUnavailableReason', () => {
+  test('insecure context -> explains the address and lists the fixes', () => {
+    const r = gpuUnavailableReason({ secure: false, hasGpu: false });
+    expect(r).toMatch(/insecure address/);
+    expect(r).toMatch(/localhost/);
+    expect(r).toMatch(/npm run dev:lan/);
+    expect(r).toMatch(/unsafely-treat-insecure-origin-as-secure/);
+  });
+  test('secure context without navigator.gpu -> generic message with the Firefox note', () => {
+    const r = gpuUnavailableReason({ secure: true, hasGpu: false });
+    expect(r).toMatch(/WebGPU is not available/);
+    expect(r).toMatch(/Firefox on macOS/);
+    expect(r).not.toMatch(/insecure/);
+  });
 });

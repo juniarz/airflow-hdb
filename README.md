@@ -18,6 +18,12 @@ npm run dev
 
 Open the URL Vite prints.
 
+### Opening it from another computer
+
+Browsers only enable WebGPU on https or localhost, so `http://192.168.x.x:5173` shows a
+"not available" error. Run `npm run dev:lan` instead and open the `https://` network address Vite
+prints. Accept the one-time self-signed certificate warning (Advanced, then proceed).
+
 ## Controls
 
 - **Simulation**: pause/play, reset, simulation speed.

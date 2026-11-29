@@ -12,7 +12,7 @@ import {
 } from './sim/stats';
 import { Tracer } from './sim/tracer';
 import { makeUnits, type Units } from './sim/units';
-import { checkGpuSupport, chooseDx, parseDxOverride } from './gpu';
+import { checkGpuSupport, chooseDx, gpuUnavailableReason, parseDxOverride } from './gpu';
 import { createScene } from './render/scene';
 import { createSlice } from './render/slice';
 import { GpuPacer, StepClock } from './loop';
@@ -76,8 +76,7 @@ async function main(): Promise<void> {
   await status('Checking WebGPU…');
   const adapter = navigator.gpu ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) : null;
   if (!adapter) {
-    const c = checkGpuSupport(null, 0);
-    throw new UserFacingError(c.ok ? 'WebGPU is not available in this browser.' : c.reason);
+    throw new UserFacingError(gpuUnavailableReason({ secure: window.isSecureContext, hasGpu: !!navigator.gpu }));
   }
   const device = await adapter.requestDevice({
     requiredLimits: {
