@@ -7,7 +7,7 @@ import { createSimControls } from './simControls';
 import { createStatsTable } from './statsTable';
 import { createFansPanel, type FansPanel } from './fansPanel';
 import type { FanKind } from '../sim/fans';
-import { WIND_PRESETS, openingPreset, windPreset, type Scenario, type WindPresetName } from './scenario';
+import { WIND_PRESETS, openingPreset, windPreset, type Scenario, type SlotName, type WindPresetName } from './scenario';
 
 export interface PanelHandlers {
   /** The user asked for a new scenario; the app applies it and calls panel.sync(next). */
@@ -24,6 +24,10 @@ export interface PanelHandlers {
   onAddWindowFan(openingId: string): void;
   /** A fan row was selected (or deselected with null). */
   onSelectFan(id: string | null): void;
+  /** Scenarios section: save the current scenario into a slot, load a slot, or load the other slot. */
+  onSaveSlot(slot: SlotName): void;
+  onLoadSlot(slot: SlotName): void;
+  onSwapSlots(): void;
 }
 
 export type SmokeMode = 'off' | 'everywhere' | 'opening';
@@ -35,6 +39,8 @@ export interface Panel {
   setSmokeNote(text: string): void;
   setPlacing: FansPanel['setPlacing'];
   setSelectedFan: FansPanel['setSelected'];
+  /** Which slots hold a scenario: enables Load and Swap. */
+  setSlots(filled: Record<SlotName, boolean>): void;
 }
 
 export const SLICE_PRESETS = [0.5, 1.1, 1.6] as const;
@@ -117,7 +123,22 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     onScenario: emit, onPlaceMode: on.onPlaceMode, onAddWindowFan: on.onAddWindowFan, onSelect: on.onSelectFan,
   });
 
-  root.append(section('Simulation', sim.el), wind, openings, fans.el, slice, smoke, arrowSec, section('Rooms (1.1 m)', stats.el));
+  // Scenarios (A/B slots)
+  const slotBtn = (id: string, text: string, fn: () => void) => {
+    const b = h('button', { id, text });
+    b.addEventListener('click', fn);
+    return b;
+  };
+  const loadA = slotBtn('slot-load-a', 'Load A', () => on.onLoadSlot('A'));
+  const loadB = slotBtn('slot-load-b', 'Load B', () => on.onLoadSlot('B'));
+  const swapBtn = slotBtn('slot-swap', 'Swap A\u2194B', () => on.onSwapSlots());
+  const scenarios = section(
+    'Scenarios',
+    h('div', { className: 'row' }, slotBtn('slot-save-a', 'Save A', () => on.onSaveSlot('A')), slotBtn('slot-save-b', 'Save B', () => on.onSaveSlot('B'))),
+    h('div', { className: 'row' }, loadA, loadB, swapBtn),
+  );
+
+  root.append(section('Simulation', sim.el), wind, openings, fans.el, scenarios, slice, smoke, arrowSec, section('Rooms (1.1 m)', stats.el));
 
   const panel: Panel = {
     sync(s) {
@@ -133,7 +154,13 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     setSmokeNote: (text) => { smokeNote.textContent = text; },
     setPlacing: (k) => fans.setPlacing(k),
     setSelectedFan: (id) => fans.setSelected(id),
+    setSlots: (f) => {
+      loadA.disabled = !f.A;
+      loadB.disabled = !f.B;
+      swapBtn.disabled = !(f.A && f.B);
+    },
   };
+  panel.setSlots({ A: false, B: false });
   panel.sync(initial);
   return panel;
 }

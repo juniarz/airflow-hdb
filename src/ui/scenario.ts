@@ -1,5 +1,6 @@
 import type { Floorplan } from '../plan/schema';
-import type { Fan } from '../sim/fans';
+import { pointInPolygon } from '../plan/geometry';
+import { MAX_FANS, makeFan, type Fan } from '../sim/fans';
 
 export interface Scenario {
   windFromDeg: number;
@@ -43,4 +44,143 @@ export function openingPreset(plan: Floorplan, s: Scenario, p: 'allOpen' | 'allC
     for (const id of NIGHT_OPEN) open[id] = true;
   }
   return { ...s, open };
+}
+
+// ---------------------------------------------------------------------------------------------
+// URL persistence
+//
+// Hash: `#s=<cur>&a=<slotA>&b=<slotB>` (a and b optional). Each value is the URL-safe base64
+// (`+/` -> `-_`, no padding) of the UTF-8 bytes of compact JSON:
+//   { w: [windFromDeg, windSpeed], o: { <openingId>: boolean }, f: [ [id, kind, pos, dir, level, openingId?, diameter?] ] }
+// Base64url never contains `&` or `=`, so the fields split safely.
+// ---------------------------------------------------------------------------------------------
+
+export type SlotName = 'A' | 'B';
+
+function toB64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromB64Url(s: string): string {
+  const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+export function encodeScenario(s: Scenario): string {
+  const f = s.fans.map((x) => {
+    const row: unknown[] = [x.id, x.kind, x.pos, x.dir, x.level];
+    if (x.openingId !== undefined || x.diameter !== undefined) row.push(x.openingId ?? null);
+    if (x.diameter !== undefined) row.push(x.diameter);
+    return row;
+  });
+  return toB64Url(JSON.stringify({ w: [s.windFromDeg, s.windSpeed], o: s.open, f }));
+}
+
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const vec3 = (v: unknown): [number, number, number] | null =>
+  Array.isArray(v) && v.length === 3 && v.every(isNum) ? [v[0], v[1], v[2]] : null;
+const KINDS: readonly string[] = ['standing', 'ceiling', 'window'];
+
+function decodeFans(raw: unknown, plan: Floorplan): Fan[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Fan[] = [];
+  const used = new Set<string>();
+  const ids = new Set<string>(); // ids claimed by the input, so a re-assigned id never steals one
+  for (const r of raw) if (Array.isArray(r) && typeof r[0] === 'string') ids.add(r[0]);
+  let next = 1;
+  for (const r of raw) {
+    if (out.length >= MAX_FANS) break;
+    if (!Array.isArray(r)) continue;
+    const [id, kind, posRaw, dirRaw, level, openingId, diameter] = r as unknown[];
+    if (typeof kind !== 'string' || !KINDS.includes(kind)) continue;
+    const pos = vec3(posRaw), dir = vec3(dirRaw);
+    if (!pos || !dir) continue;
+    if (typeof level !== 'number' || !Number.isInteger(level) || level < 0 || level > 3) continue;
+    const len = Math.hypot(dir[0], dir[1], dir[2]);
+    if (!(len > 1e-9)) continue;
+    const unit: [number, number, number] = Math.abs(len - 1) < 1e-9 ? dir : [dir[0] / len, dir[1] / len, dir[2] / len];
+    let fan: Fan;
+    if (kind === 'window') {
+      if (typeof openingId !== 'string' || !plan.openings.some((o) => o.id === openingId)) continue;
+      // geometry comes from the opening itself, so a hand-edited pos or diameter cannot misplace it
+      const g = makeFan('window', [0, 0], plan, openingId);
+      fan = { ...g, id: '', dir: unit, level: level as Fan['level'] }; // stored direction kept
+    } else {
+      if (pos[2] < 0 || pos[2] > plan.ceiling) continue;
+      if (!plan.rooms.some((room) => pointInPolygon([pos[0], pos[1]], room.polygon))) continue;
+      fan = { id: '', kind: kind as Fan['kind'], pos, dir: unit, level: level as Fan['level'] };
+      if (isNum(diameter) && diameter > 0 && diameter <= 3) fan.diameter = diameter;
+    }
+    let fid = typeof id === 'string' && id !== '' && !used.has(id) ? id : '';
+    if (!fid) {
+      while (used.has(`f${next}`) || ids.has(`f${next}`)) next++;
+      fid = `f${next++}`;
+    }
+    used.add(fid);
+    fan.id = fid;
+    out.push(fan);
+  }
+  return out;
+}
+
+/**
+ * Scenario from an encoded payload (what encodeScenario returns; a full `#s=...&a=...` hash is also
+ * accepted and its `s` field used). Never throws: bad input gives the default, bad fields their default.
+ */
+export function decodeScenario(hash: string, plan: Floorplan): Scenario {
+  const def = defaultScenario(plan);
+  try {
+    let payload = hash.replace(/^#/, '');
+    if (/(^|&)[sab]=/.test(payload)) payload = parseHash(payload).s ?? '';
+    const j: unknown = JSON.parse(fromB64Url(payload));
+    if (!isObj(j)) return def;
+    const w = Array.isArray(j.w) ? j.w : [];
+    const windFromDeg = isNum(w[0]) ? ((w[0] % 360) + 360) % 360 : def.windFromDeg;
+    const windSpeed = isNum(w[1]) ? Math.min(5, Math.max(0, w[1])) : def.windSpeed;
+    const open = { ...def.open };
+    if (isObj(j.o)) {
+      for (const id of Object.keys(def.open)) {
+        if (Object.prototype.hasOwnProperty.call(j.o, id) && typeof j.o[id] === 'boolean') open[id] = j.o[id] as boolean;
+      }
+    }
+    return { windFromDeg, windSpeed, open, fans: decodeFans(j.f, plan) };
+  } catch {
+    return def;
+  }
+}
+
+/** Fields of a hash like `#s=..&a=..&b=..`; unknown keys are ignored. */
+export function parseHash(hash: string): { s?: string; a?: string; b?: string } {
+  const out: { s?: string; a?: string; b?: string } = {};
+  for (const part of hash.replace(/^#/, '').split('&')) {
+    const eq = part.indexOf('=');
+    if (eq < 1) continue;
+    const k = part.slice(0, eq), v = part.slice(eq + 1);
+    if ((k === 's' || k === 'a' || k === 'b') && v) out[k] = v;
+  }
+  return out;
+}
+
+export function buildHash(cur: Scenario, a: Scenario | null, b: Scenario | null): string {
+  let h = `#s=${encodeScenario(cur)}`;
+  if (a) h += `&a=${encodeScenario(a)}`;
+  if (b) h += `&b=${encodeScenario(b)}`;
+  return h;
+}
+
+/** Two in-memory slots. Saved and loaded scenarios are deep copies, so a load always has a new fans array. */
+export function createSlots() {
+  const slots: Record<SlotName, Scenario | null> = { A: null, B: null };
+  return {
+    save(slot: SlotName, s: Scenario): void { slots[slot] = structuredClone(s); },
+    load(slot: SlotName): Scenario | null { return slots[slot] ? structuredClone(slots[slot]) : null; },
+    /** The slot to load next, given the one last loaded or saved: the other one. */
+    swap(current: SlotName): SlotName { return current === 'A' ? 'B' : 'A'; },
+  };
 }

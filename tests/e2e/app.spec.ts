@@ -166,3 +166,42 @@ test('placing a fan outside the flat shows a toast and adds nothing; dragging th
   expect(dir[1]).toBeGreaterThan(0.9);
   expect(Math.abs(dir[2])).toBeLessThan(1e-6);
 });
+
+test('reloading the page restores a toggled window and wind preset', async ({ page }) => {
+  await ready(page);
+  await page.locator('#preset-ne').click();
+  await page.evaluate(() => {
+    const a = (window as any).__app;
+    a.applyScenario({ ...a.getScenario(), open: { ...a.getScenario().open, 'W-MB-S': false } });
+  });
+  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/^#s=/);
+  await page.reload();
+  await expect
+    .poll(async () => parseFloat((await page.locator('#mlups').textContent()) ?? '') || 0, { timeout: 20_000 })
+    .toBeGreaterThan(0);
+  await expect(page.locator('#wind-deg')).toHaveText('45');
+  await expect(page.locator('#wind-speed-val')).toHaveText('3.0');
+  expect(await page.evaluate(() => (window as any).__app.getScenario().open['W-MB-S'])).toBe(false);
+  expect(await page.evaluate(() => (window as any).__app.isOpeningVisualOpen('W-MB-S'))).toBe(false);
+});
+
+test('save A, change wind, save B, swap -> wind returns to A value', async ({ page }) => {
+  await ready(page);
+  await expect(page.locator('#slot-load-a')).toBeDisabled();
+  await expect(page.locator('#slot-swap')).toBeDisabled();
+  await page.locator('#slot-save-a').click(); // SW 225 / 2.5
+  await page.locator('#preset-ne').click();
+  await page.locator('#slot-save-b').click(); // NE 45 / 3
+  await expect(page.locator('#slot-swap')).toBeEnabled();
+  await page.locator('#slot-swap').click(); // last = B, so loads A
+  await expect(page.locator('#wind-deg')).toHaveText('225');
+  await expect(page.locator('#wind-speed-val')).toHaveText('2.5');
+  await page.locator('#slot-swap').click(); // now loads B
+  await expect(page.locator('#wind-deg')).toHaveText('45');
+  await page.locator('#slot-load-a').click();
+  await expect(page.locator('#wind-deg')).toHaveText('225');
+  // slots survive a reload through the hash
+  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 5_000 }).toMatch(/&a=.+&b=/);
+  await page.reload();
+  await expect(page.locator('#slot-swap')).toBeEnabled();
+});

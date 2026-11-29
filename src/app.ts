@@ -19,7 +19,9 @@ import { createGlyphs } from './render/glyphs';
 import { fanToGpu, makeFan, type FanKind } from './sim/fans';
 import { canPlaceFan, canPlaceWindowFan, dirToYawTilt, newFanId, showToast, yawToDir } from './ui/fans';
 import { createPanel, type SmokeMode } from './ui/panel';
-import { defaultScenario, type Scenario } from './ui/scenario';
+import {
+  buildHash, createSlots, decodeScenario, defaultScenario, parseHash, type Scenario, type SlotName,
+} from './ui/scenario';
 import './ui/panel.css';
 import {
   APP_MARGIN, BENCH_STEPS, MAX_BATCHES_IN_FLIGHT, MAX_STEPS_PER_FRAME, SLICE_HEIGHT, SLICE_READ_MS, STATS_HEIGHT, STATS_READ_MS,
@@ -144,8 +146,21 @@ async function main(): Promise<void> {
       solver.setWind([s * dir[0], s * dir[1], 0]);
     }
   };
-  let scenario = defaultScenario(plan);
+  // URL state: `#s=<current>&a=<slot A>&b=<slot B>`, decoded on top of the defaults.
+  const urlState = parseHash(location.hash);
+  let scenario = urlState.s ? decodeScenario(urlState.s, plan) : defaultScenario(plan);
   applyScenario(scenario, null, true);
+  const slots = createSlots();
+  for (const [name, enc] of [['A', urlState.a], ['B', urlState.b]] as const) {
+    if (enc) slots.save(name, decodeScenario(enc, plan));
+  }
+  // Slot last loaded or saved; Swap loads the other one. After a reload there is none, so Swap loads A.
+  let lastSlot: SlotName | null = null;
+  let hashTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleHash = (): void => {
+    clearTimeout(hashTimer);
+    hashTimer = setTimeout(() => history.replaceState(null, '', buildHash(scenario, slots.load('A'), slots.load('B'))), 300);
+  };
 
   // Smoke: re-seeded when the mode changes, and when the seeding opening opens or closes.
   const smoke = { mode: 'off' as SmokeMode, opening: -1, seededOpen: false };
@@ -170,6 +185,7 @@ async function main(): Promise<void> {
     applyScenario(next, scenario);
     scenario = next;
     panel.sync(next);
+    scheduleHash();
     if (smoke.mode === 'opening') {
       const op = plan.openings[smoke.opening];
       if (op && (next.open[op.id] ?? op.initiallyOpen) !== smoke.seededOpen) applySmoke();
@@ -203,7 +219,22 @@ async function main(): Promise<void> {
       selectFan(fan.id);
     },
     onSelectFan: (id) => selectFan(id),
+    onSaveSlot: (slot) => {
+      slots.save(slot, scenario);
+      lastSlot = slot;
+      panel.setSlots({ A: slots.load('A') !== null, B: slots.load('B') !== null });
+      scheduleHash();
+    },
+    onLoadSlot: (slot) => loadSlot(slot),
+    onSwapSlots: () => loadSlot(slots.swap(lastSlot ?? 'B')),
   });
+  panel.setSlots({ A: slots.load('A') !== null, B: slots.load('B') !== null });
+  const loadSlot = (slot: SlotName): void => {
+    const s = slots.load(slot);
+    if (!s) return;
+    lastSlot = slot;
+    setScenario(s); // a fresh object with a fresh fans array: openings, wind boundaries and fans all re-diff
+  };
   const selectFan = (id: string | null): void => {
     selectedFan = id;
     panel.setSelectedFan(id);
