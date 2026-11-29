@@ -237,17 +237,18 @@ export function buildHash(cur: Scenario, a: Scenario | null, b: Scenario | null,
   return h;
 }
 
-// Performance settings: `p=<res>.<margin>.<particles>.<res2d>.<mode>.<z2d>.<smoke>.<coolOn>.<cam3d>.<cam2d>`, with res `a` (Auto) or mm,
+// Performance settings: `p=<res>.<margin>.<particles>.<res2d>.<mode>.<z2d>.<smoke>.<coolOn>.<smokeOpening>.<cam3d>.<cam2d>`, with res `a` (Auto) or mm,
 // margin in m, particles in thousands, res2d in mm, mode `2` or `3` and the 2D height in dm,
 // smoke code (`0`=off, `1`=everywhere, `2`=opening), cool air toggle (`0`/`1`),
-// 3D camera (`px,py,pz;tx,ty,tz`, empty for preset view), and 2D camera (`zoom;panX,panZ`, empty for default frame).
-// e.g. `p=125.6.20.50.3.11.0.0..`. URLs from before 2D mode have only the first four fields (3D, 1.1 m).
+// smoke opening index (integer, -1=N/A), 3D camera (`px,py,pz;tx,ty,tz`, empty for preset view),
+// and 2D camera (`zoom;panX,panZ`, empty for default frame).
+// e.g. `p=125.6.20.50.3.11.0.0.-1..`. URLs from before 2D mode have only the first four fields (3D, 1.1 m).
 
 export function encodePerf(s: PerfSettings): string {
   const res = s.resolution === 'auto' ? 'a' : String(Math.round(s.resolution * 1000));
   const mode = s.mode === '2d' ? 2 : 3;
   const smokeCode = s.smoke === 'off' ? 0 : s.smoke === 'everywhere' ? 1 : 2;
-  return `${res}.${s.margin}.${Math.round(s.particles / PARTICLES_STEP)}.${Math.round(s.res2d * 1000)}.${mode}.${Math.round(s.z2d * 10)}.${smokeCode}.${s.coolOn ? 1 : 0}.${s.cam3d ?? ''}.${s.cam2d ?? ''}`;
+  return `${res}.${s.margin}.${Math.round(s.particles / PARTICLES_STEP)}.${Math.round(s.res2d * 1000)}.${mode}.${Math.round(s.z2d * 10)}.${smokeCode}.${s.coolOn ? 1 : 0}.${s.smokeOpening}.${s.cam3d ?? ''}.${s.cam2d ?? ''}`;
 }
 
 /** The allowed value nearest to `v`. */
@@ -258,7 +259,7 @@ const snap = <T extends number>(v: number, allowed: readonly T[]): T =>
 export function decodePerf(text: string): PerfSettings {
   const out: PerfSettings = { ...DEFAULT_PERF };
   if (typeof text !== 'string' || text.length > 64) return out;
-  const [res, margin, particles, res2d, mode, z2d, smokeCode, coolOn, cam3d, cam2d] = text.split('.');
+  const [res, margin, particles, res2d, mode, z2d, smokeCode, coolOn, smokeOpening, cam3d, cam2d] = text.split('.');
   // Number('') is 0, so empty fields must be rejected explicitly.
   const n = (f: string | undefined) => (f !== undefined && /^-?\d+$/.test(f) ? Number(f) : NaN);
   if (res === 'a') out.resolution = 'auto';
@@ -275,6 +276,7 @@ export function decodePerf(text: string): PerfSettings {
     // 0 or anything else -> 'off' (already the default)
   }
   if (Number.isFinite(n(coolOn))) out.coolOn = n(coolOn) !== 0;
+  if (Number.isFinite(n(smokeOpening))) out.smokeOpening = n(smokeOpening);
   if (cam3d) out.cam3d = cam3d;
   if (cam2d) out.cam2d = cam2d;
   return out;

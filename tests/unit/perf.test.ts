@@ -18,7 +18,7 @@ describe('PERF_PRESETS', () => {
   });
 
   test('default is Auto at margin 6 with 20k particles, which is no preset (Custom)', () => {
-    expect(DEFAULT_PERF).toEqual({ resolution: 'auto', margin: 6, particles: 20000, res2d: 0.05, mode: '3d', z2d: 1.1 });
+    expect(DEFAULT_PERF).toEqual({ resolution: 'auto', margin: 6, particles: 20000, res2d: 0.05, mode: '3d', z2d: 1.1, smoke: 'off', smokeOpening: -1, coolOn: false, cam3d: '', cam2d: '' });
     expect(activePreset(DEFAULT_PERF)).toBeNull();
   });
 
@@ -44,16 +44,16 @@ describe('encodePerf / decodePerf', () => {
   test('round trip of every preset and some custom settings', () => {
     const cases: PerfSettings[] = [
       ...Object.values(PERF_PRESETS).map((p) => ({ ...DEFAULT_PERF, ...p })), DEFAULT_PERF,
-      { resolution: 0.15, margin: 3, particles: 0, res2d: 0.025, mode: '2d', z2d: 0.5 },
-      { resolution: 'auto', margin: 6, particles: 50000, res2d: 0.1, mode: '3d', z2d: 1.6 },
-      { resolution: 0.2, margin: 3, particles: 5000, res2d: 0.05, mode: '2d', z2d: 1.1 },
+      { resolution: 0.15, margin: 3, particles: 0, res2d: 0.025, mode: '2d', z2d: 0.5, smoke: 'off', smokeOpening: -1, coolOn: false, cam3d: '', cam2d: '' },
+      { resolution: 'auto', margin: 6, particles: 50000, res2d: 0.1, mode: '3d', z2d: 1.6, smoke: 'everywhere', smokeOpening: 0, coolOn: true, cam3d: '', cam2d: '' },
+      { resolution: 0.2, margin: 3, particles: 5000, res2d: 0.05, mode: '2d', z2d: 1.1, smoke: 'opening', smokeOpening: 2, coolOn: false, cam3d: '', cam2d: '' },
     ];
     for (const s of cases) expect(decodePerf(encodePerf(s))).toEqual(s);
   });
 
   test('is compact and URL-hash safe', () => {
     const e = encodePerf({ ...DEFAULT_PERF, ...PERF_PRESETS.medium });
-    expect(e.length).toBeLessThanOrEqual(16);
+    expect(e.length).toBeLessThanOrEqual(28);
     expect(e).not.toMatch(/[&=#\s]/);
   });
 
@@ -75,17 +75,17 @@ describe('encodePerf / decodePerf', () => {
     expect(decodePerf('100.0.20.50').margin).toBe(3);
     expect(decodePerf('100.6.999.50').particles).toBe(50000);
     expect(decodePerf('100.6.-5.50').particles).toBe(0);
-    expect(decodePerf('100.6.7.5')).toEqual({ resolution: 0.1, margin: 6, particles: 7000, res2d: 0.025, mode: '3d', z2d: 1.1 });
+    expect(decodePerf('100.6.7.5')).toEqual({ resolution: 0.1, margin: 6, particles: 7000, res2d: 0.025, mode: '3d', z2d: 1.1, smoke: 'off', smokeOpening: -1, coolOn: false, cam3d: '', cam2d: '' });
     expect(decodePerf('100.6.7.5.99.junk').particles).toBe(7000); // extra fields are ignored
     expect(decodePerf('100.6.20.5').res2d).toBe(0.025);
     expect(decodePerf('100.6.20.1000').res2d).toBe(0.1);
     // one bad field keeps the others
-    expect(decodePerf('200.x.5.50')).toEqual({ resolution: 0.2, margin: 6, particles: 5000, res2d: 0.05, mode: '3d', z2d: 1.1 });
+    expect(decodePerf('200.x.5.50')).toEqual({ resolution: 0.2, margin: 6, particles: 5000, res2d: 0.05, mode: '3d', z2d: 1.1, smoke: 'off', smokeOpening: -1, coolOn: false, cam3d: '', cam2d: '' });
   });
 
   test('mode and 2D height: `.2` / `.3` and the height in dm; old four-field URLs load in 3D at 1.1 m', () => {
-    expect(encodePerf({ ...DEFAULT_PERF, mode: '2d', z2d: 1.6 })).toBe('a.6.20.50.2.16');
-    expect(encodePerf(DEFAULT_PERF)).toBe('a.6.20.50.3.11');
+    expect(encodePerf({ ...DEFAULT_PERF, mode: '2d', z2d: 1.6 })).toBe('a.6.20.50.2.16.0.0.-1..');
+    expect(encodePerf(DEFAULT_PERF)).toBe('a.6.20.50.3.11.0.0.-1..');
     expect(decodePerf('a.6.20.50.2.5')).toMatchObject({ mode: '2d', z2d: 0.5 });
     expect(decodePerf('a.6.20.50')).toMatchObject({ mode: '3d', z2d: 1.1 });
     expect(decodePerf('200.3.5.50')).toMatchObject({ resolution: 0.2, margin: 3, mode: '3d', z2d: 1.1 });

@@ -138,6 +138,32 @@ async function main(): Promise<void> {
 
   const canvas = $('view') as HTMLCanvasElement;
   const view = await createScene(canvas, plan, g, device);
+
+  // Restore saved camera state from the URL hash.
+  if (perf.mode === '3d' && perf.cam3d) {
+    try {
+      const [ps, ts] = perf.cam3d.split(';');
+      const p = ps.split(',').map(Number), t = ts.split(',').map(Number);
+      if (p.length === 3 && t.length === 3 && p.every(Number.isFinite) && t.every(Number.isFinite)) {
+        view.camera.position.set(p[0], p[1], p[2]);
+        view.controls.target.set(t[0], t[1], t[2]);
+        view.controls.update();
+      }
+    } catch { /* ignore malformed camera state */ }
+  } else if (perf.mode === '2d' && perf.cam2d) {
+    try {
+      const [z, tz] = perf.cam2d.split(';');
+      const zoom = Number(z);
+      const tp = tz.split(',').map(Number);
+      if (Number.isFinite(zoom) && tp.length === 2 && tp.every(Number.isFinite)) {
+        view.camera.zoom = zoom;
+        view.camera.updateProjectionMatrix();
+        view.controls.target.set(tp[0], view.controls.target.y, tp[1]);
+        view.controls.update();
+      }
+    } catch { /* ignore malformed camera state */ }
+  }
+
   let sliceZ = SLICE_HEIGHT;
   let slice = createSlice(view.scene, g);
   slice.setHeight(sliceZ);
@@ -242,11 +268,16 @@ async function main(): Promise<void> {
   let hashTimer: ReturnType<typeof setTimeout> | undefined;
   const scheduleHash = (): void => {
     clearTimeout(hashTimer);
-    hashTimer = setTimeout(() => history.replaceState(null, '', buildHash(scenario, slots.load('A'), slots.load('B'), perf)), 300);
+    hashTimer = setTimeout(() => {
+      // Capture the current camera state alongside other settings.
+      if (gridMode(g) === '3d') perf.cam3d = view.getCam3dState();
+      else perf.cam2d = view.getCam2dState();
+      history.replaceState(null, '', buildHash(scenario, slots.load('A'), slots.load('B'), perf));
+    }, 300);
   };
 
   // Smoke: re-seeded when the mode changes, and when the seeding opening opens or closes.
-  const smoke = { mode: 'off' as SmokeMode, opening: -1, seededOpen: false };
+  const smoke = { mode: perf.smoke as SmokeMode, opening: perf.smokeOpening, seededOpen: false };
   const applySmoke = (): void => {
     if (rebuilding) return; // the rebuild re-applies smoke with the new particles
     particles.setVisible(smoke.mode !== 'off');
@@ -263,7 +294,7 @@ async function main(): Promise<void> {
 
   const sim = { playing: true, speed: 1 };
   let arrowsOn = false;
-  let coolOn = false;
+  let coolOn = perf.coolOn;
   /** Latest Cool % per room (null while the tracer is inactive). */
   let lastCool: Record<string, number> | null = null;
   const airconOn = (): boolean => scenario.fans.some((f) => f.kind === 'aircon' && f.level > 0);
@@ -302,6 +333,9 @@ async function main(): Promise<void> {
     onSmoke: (mode, opening) => {
       smoke.mode = mode;
       smoke.opening = opening;
+      perf.smoke = mode as 'off' | 'everywhere' | 'opening';
+      perf.smokeOpening = opening;
+      scheduleHash();
       applySmoke();
     },
     onArrows: (on) => {
@@ -309,7 +343,7 @@ async function main(): Promise<void> {
       glyphs.setVisible(on);
       if (on && lastSlice && !rebuilding) glyphs.update(lastSlice.data, lastSlice.z, units.uScale);
     },
-    onCoolAir: (on) => { coolOn = on; },
+    onCoolAir: (on) => { coolOn = on; perf.coolOn = on; scheduleHash(); },
     onMode: (m) => {
       if (perf.mode === m) return;
       setPerf({ ...perf, mode: m }, 'mode');
@@ -526,6 +560,8 @@ async function main(): Promise<void> {
   };
   window.addEventListener('pointerup', endAim);
   window.addEventListener('pointercancel', endAim);
+  // Capture camera when the user leaves the tab — ensures state is saved even if nothing else triggers a hash update.
+  window.addEventListener('blur', () => { scheduleHash(); });
   canvas.addEventListener('pointerdown', (ev) => { down = { x: ev.clientX, y: ev.clientY }; });
   canvas.addEventListener('pointerup', (ev) => {
     const d = down;
