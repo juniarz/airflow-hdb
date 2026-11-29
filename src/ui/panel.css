@@ -28,6 +28,12 @@
 .fan-row.selected { border-color: #f59e0b; background: #fff7e6; }
 .fan-row .row { margin-bottom: 2px; }
 #panel .fan-row input[type=range] { width: 100px; }
+#furn-list { max-height: 260px; overflow-y: auto; }
+.furn-row { border: 1px solid #e1e5eb; border-radius: 4px; padding: 4px 6px; margin-bottom: 4px; background: #fff; cursor: pointer; font-size: 12px; }
+.furn-row.selected { border-color: #b07b45; background: #fbf3ea; }
+.furn-row .row { margin-bottom: 2px; }
+.furn-field { white-space: nowrap; }
+#panel .furn-field input[type=number] { width: 52px; font-size: 11px; }
 #toasts { position: fixed; left: 50%; top: 56px; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
 .toast { padding: 6px 12px; border-radius: 6px; background: #1f2430; color: #fff; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
 #panel select { font: inherit; }

@@ -6,6 +6,7 @@ import { createOpeningsList } from './openings';
 import { createSimControls } from './simControls';
 import { ACH_CAVEAT, createStatsTable } from './statsTable';
 import { createFansPanel, type FansPanel } from './fansPanel';
+import { createFurniturePanel, type FurniturePanel } from './furniturePanel';
 import type { FanKind } from '../sim/fans';
 import { WIND_PRESETS, openingPreset, windPreset, type Scenario, type SlotName, type WindPresetName } from './scenario';
 
@@ -26,6 +27,10 @@ export interface PanelHandlers {
   onAddWindowFan(openingId: string): void;
   /** A fan row was selected (or deselected with null). */
   onSelectFan(id: string | null): void;
+  /** Enter (preset key) or leave (null) floor-placement mode for a furniture block. */
+  onPlaceBlockMode(preset: string | null): void;
+  /** A furniture row was selected (or deselected with null). */
+  onSelectBlock(id: string | null): void;
   /** Scenarios section: save the current scenario into a slot, load a slot, or load the other slot. */
   onSaveSlot(slot: SlotName): void;
   onLoadSlot(slot: SlotName): void;
@@ -41,6 +46,8 @@ export interface Panel {
   setSmokeNote(text: string): void;
   setPlacing: FansPanel['setPlacing'];
   setSelectedFan: FansPanel['setSelected'];
+  setPlacingBlock: FurniturePanel['setPlacing'];
+  setSelectedBlock: FurniturePanel['setSelected'];
   /** Which slots hold a scenario: enables Load and Swap. */
   setSlots(filled: Record<SlotName, boolean>): void;
 }
@@ -136,6 +143,10 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     onScenario: emit, onPlaceMode: on.onPlaceMode, onAddWindowFan: on.onAddWindowFan, onSelect: on.onSelectFan,
   });
 
+  const furniture = createFurniturePanel(plan, initial, {
+    onScenario: emit, onPlaceMode: on.onPlaceBlockMode, onSelect: on.onSelectBlock,
+  });
+
   // Scenarios (A/B slots)
   const slotBtn = (id: string, text: string, fn: () => void) => {
     const b = h('button', { id, text });
@@ -151,7 +162,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     h('div', { className: 'row' }, loadA, loadB, swapBtn),
   );
 
-  root.append(section('Simulation', sim.el), wind, openings, fans.el, scenarios, slice, smoke, arrowSec, coolSec, section('Rooms (1.1 m)', stats.el, h('p', { id: 'ach-note', className: 'note', text: ACH_CAVEAT })));
+  root.append(section('Simulation', sim.el), wind, openings, fans.el, furniture.el, scenarios, slice, smoke, arrowSec, coolSec, section('Rooms (1.1 m)', stats.el, h('p', { id: 'ach-note', className: 'note', text: ACH_CAVEAT })));
 
   const panel: Panel = {
     sync(s) {
@@ -162,11 +173,14 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
       speedText.textContent = s.windSpeed.toFixed(1);
       list.sync(s.open);
       fans.sync(s);
+      furniture.sync(s);
     },
     setStats: (st, c) => stats.update(st, c),
     setSmokeNote: (text) => { smokeNote.textContent = text; },
     setPlacing: (k) => fans.setPlacing(k),
     setSelectedFan: (id) => fans.setSelected(id),
+    setPlacingBlock: (p) => furniture.setPlacing(p),
+    setSelectedBlock: (id) => furniture.setSelected(id),
     setSlots: (f) => {
       loadA.disabled = !f.A;
       loadB.disabled = !f.B;

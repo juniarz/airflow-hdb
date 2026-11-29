@@ -1,6 +1,8 @@
 import raw from './plan/floorplan.json';
 import { validateFloorplan } from './plan/schema';
-import { CellType, idx, openingCells, setOpening, voxelize, type Grid } from './plan/voxelize';
+import { CellType, idx, openingCells, voxelize, type Grid } from './plan/voxelize';
+import { cellTypeDiff, composeCellTypes } from './plan/compose';
+import { MAX_BLOCKS, blockFromPreset, blockProblem, newBlockId, type Block } from './plan/furniture';
 import { Vector3 } from 'three/webgpu';
 import { planToWorld } from './render/coords';
 import { assignWindBoundaries, windVectorPlan } from './sim/boundaries';
@@ -136,27 +138,72 @@ async function main(): Promise<void> {
   let glyphs = createGlyphs(view.scene, g);
   let lastSlice: { data: Float32Array; z: number } | null = null;
 
-  // Scenario: wind, openings, fans. applyScenario diffs against the previous one.
+  // Scenario: wind, openings, fans, furniture. applyScenario diffs against the previous one.
   let selectedFan: string | null = null;
+  let selectedBlock: string | null = null;
   let appliedFans: Scenario['fans'] | null = null;
+  let appliedOpen: Scenario['open'] | null = null;
+  let appliedFurniture: Scenario['furniture'] | null = null;
+  let shownFurniture: Scenario['furniture'] | null = null;
   const visualOpen = new Map<string, boolean>(plan.openings.map((o) => [o.id, o.initiallyOpen]));
+
+  // Cell types come from one composition (base geometry, then openings, then furniture); only the
+  // cells that differ from g.cellType are uploaded. While a block is dragged this runs at most once
+  // per COMPOSE_MS, and once more on release.
+  const COMPOSE_MS = 100;
+  let composeWant: Scenario | null = null;
+  let composeTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastCompose = -Infinity;
+  let blockDrag: { id: string; part: 'body' | 'rotate'; offset: [number, number] } | null = null;
+  const composeNow = (): void => {
+    clearTimeout(composeTimer);
+    composeTimer = undefined;
+    const want = composeWant;
+    composeWant = null;
+    if (!want) return;
+    lastCompose = performance.now();
+    const next = composeCellTypes(g, plan, want.open, want.furniture);
+    const { indices, types } = cellTypeDiff(g.cellType, next);
+    if (indices.length === 0) return;
+    g.cellType.set(next);
+    solver.setCellTypes(indices, types);
+  };
+  const requestCompose = (now: boolean): void => {
+    if (now || !blockDrag) { composeNow(); return; }
+    if (composeTimer !== undefined) return;
+    const wait = COMPOSE_MS - (performance.now() - lastCompose);
+    if (wait <= 0) { composeNow(); return; }
+    composeTimer = setTimeout(() => {
+      composeTimer = undefined;
+      if (!rebuilding) composeNow(); // a rebuild composes the latest scenario itself
+    }, wait);
+  };
   /**
    * Applies `next` on top of `prev` (null: re-apply direction and boundaries). `force` also forgets
-   * what was applied before (opening states and fans), for a freshly voxelized grid and a new solver.
+   * what was applied before (opening states, furniture and fans), for a freshly voxelized grid and a new solver.
    */
   const applyScenario = (next: Scenario, prev: Scenario | null, force = false): void => {
     if (force) {
       for (const op of plan.openings) visualOpen.set(op.id, op.initiallyOpen); // voxelize's state
-      appliedFans = null;
+      appliedFans = appliedOpen = appliedFurniture = shownFurniture = null;
     }
     plan.openings.forEach((op, o) => {
       const want = next.open[op.id] ?? op.initiallyOpen;
       if (visualOpen.get(op.id) === want) return;
-      const { indices, types } = setOpening(g, plan, o, want);
-      solver.setCellTypes(indices, types);
       view.setOpeningVisual(o, want);
       visualOpen.set(op.id, want);
     });
+    if (next.open !== appliedOpen || next.furniture !== appliedFurniture) {
+      appliedOpen = next.open;
+      appliedFurniture = next.furniture;
+      composeWant = next;
+      requestCompose(force);
+    }
+    if (next.furniture !== shownFurniture) {
+      shownFurniture = next.furniture;
+      if (selectedBlock !== null && !next.furniture.some((b) => b.id === selectedBlock)) selectedBlock = null;
+      view.setBlocks(next.furniture, selectedBlock);
+    }
     if (next.fans !== appliedFans) {
       appliedFans = next.fans;
       const gpuFans = next.fans.map((f) => fanToGpu(f, g));
@@ -265,6 +312,8 @@ async function main(): Promise<void> {
       selectFan(fan.id);
     },
     onSelectFan: (id) => selectFan(id),
+    onPlaceBlockMode: (preset) => setPlacingBlock(preset),
+    onSelectBlock: (id) => selectBlock(id),
     onSaveSlot: (slot) => {
       slots.save(slot, scenario);
       lastSlot = slot;
@@ -286,13 +335,31 @@ async function main(): Promise<void> {
     panel.setSelectedFan(id);
     view.setFans(scenario.fans, id);
   };
+  const selectBlock = (id: string | null): void => {
+    selectedBlock = id;
+    panel.setSelectedBlock(id);
+    view.setBlocks(scenario.furniture, id);
+  };
+  // Floor-placement mode: a fan kind or a furniture preset, never both.
   let placing: Exclude<FanKind, 'window'> | null = null;
+  let placingBlock: string | null = null;
   const setPlacing = (kind: Exclude<FanKind, 'window'> | null): void => {
+    if (kind && placingBlock) setPlacingBlock(null);
     placing = kind;
     panel.setPlacing(kind);
-    canvas.style.cursor = kind ? 'crosshair' : '';
+    canvas.style.cursor = kind || placingBlock ? 'crosshair' : '';
   };
-  window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && placing) setPlacing(null); });
+  const setPlacingBlock = (preset: string | null): void => {
+    if (preset && placing) setPlacing(null);
+    placingBlock = preset;
+    panel.setPlacingBlock(preset);
+    canvas.style.cursor = preset || placing ? 'crosshair' : '';
+  };
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    if (placing) setPlacing(null);
+    if (placingBlock) setPlacingBlock(null);
+  });
   if (import.meta.env.DEV) {
     (window as unknown as { __app: unknown }).__app = {
       getScenario: () => scenario,
@@ -326,6 +393,13 @@ async function main(): Promise<void> {
         const c = await track(solver.readCells(new Uint32Array([idx(g, i, j, k)])));
         return Math.hypot(c[0], c[1], c[2]) * units.uScale;
       },
+      /** Whether the cell containing plan point [x, y, height] is SOLID in the current cell types (what the solver has). */
+      isCellSolid: ([x, y, z]: [number, number, number]) => {
+        const i = Math.floor((x + g.margin) / g.dx), j = Math.floor((y + g.margin) / g.dx), k = Math.floor(z / g.dx) + 1;
+        if (i < 0 || j < 0 || k < 0 || i >= g.nx || j >= g.ny || k >= g.nz) return false;
+        return g.cellType[idx(g, i, j, k)] === CellType.SOLID;
+      },
+      furnitureCount: () => scenario.furniture.length,
       /** Whether every cell of opening `id` is SOLID in the current grid (closed). */
       openingIsSolid: (id: string) => {
         const o = plan.openings.findIndex((op) => op.id === id);
@@ -342,11 +416,13 @@ async function main(): Promise<void> {
         return track(particles.stats());
       },
       glyphCount: () => glyphs.count,
+      blockMesh: (id: string) => view.blockMesh(id),
     };
   }
 
-  // Pointer handling on the canvas: aim-drag a standing fan's arrow tip, place a fan, or toggle an opening.
-  // A drag past 5 px is an orbit, not a click. The aim drag disables OrbitControls and re-enables it on release.
+  // Pointer handling on the canvas: aim-drag a standing fan's arrow tip, drag or rotate a furniture
+  // block, place a fan or a block, or toggle an opening. A drag past 5 px is an orbit, not a click.
+  // The aim and block drags disable OrbitControls and re-enable it on release.
   let down: { x: number; y: number } | null = null;
   let aiming: string | null = null;
   const aimTo = (ev: PointerEvent): void => {
@@ -356,18 +432,61 @@ async function main(): Promise<void> {
     const yaw = (Math.atan2(at[1] - fan.pos[1], at[0] - fan.pos[0]) * 180) / Math.PI;
     setScenario({ ...scenario, fans: scenario.fans.map((f) => (f.id === fan.id ? { ...f, dir: yawToDir(yaw, dirToYawTilt(f.dir).tilt) } : f)) });
   };
-  // Capture on the parent so this runs before OrbitControls' own pointerdown on the canvas.
+  /** Rounds to the millimetre, as editBlock does. */
+  const mm = (v: number) => Math.round(v * 1000) / 1000;
+  const dragBlock = (ev: PointerEvent): void => {
+    const drag = blockDrag;
+    const b = drag && scenario.furniture.find((x) => x.id === drag.id);
+    if (!drag || !b) return;
+    let moved: Block;
+    if (drag.part === 'body') {
+      const at = view.pickFloor(ev);
+      if (!at) return;
+      moved = { ...b, x: mm(at[0] + drag.offset[0]), y: mm(at[1] + drag.offset[1]) };
+    } else {
+      const at = view.pickPlane(ev, b.bottom + b.height);
+      if (!at) return;
+      // the handle sits at the (+length, +width) corner, atan2(width, length) off the block's axis
+      const deg = ((Math.atan2(at[1] - b.y, at[0] - b.x) - Math.atan2(b.width, b.length)) * 180) / Math.PI;
+      const snapped = ev.shiftKey ? deg : Math.round(deg / 15) * 15;
+      moved = { ...b, rotationDeg: mm(((snapped % 360) + 360) % 360) % 360 };
+    }
+    if (moved.x === b.x && moved.y === b.y && moved.rotationDeg === b.rotationDeg) return;
+    if (blockProblem(moved, plan) !== null) return; // e.g. the centre left the flat: stay at the last good spot
+    setScenario({ ...scenario, furniture: scenario.furniture.map((x) => (x.id === b.id ? moved : x)) });
+  };
+  // Capture on the parent so this runs before OrbitControls' own pointerdown on the canvas, and so the
+  // canvas never sees the press (no opening toggle, no placement).
   canvas.parentElement?.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0 || placing) return;
+    if (ev.button !== 0 || placing || placingBlock) return;
     const id = view.pickFanTip(ev);
-    if (id === null) return;
-    aiming = id;
+    if (id !== null) {
+      aiming = id;
+      view.controls.enabled = false;
+      ev.stopPropagation();
+      selectFan(id);
+      return;
+    }
+    const hitB = view.pickBlock(ev);
+    const b = hitB && scenario.furniture.find((x) => x.id === hitB.id);
+    if (!hitB || !b) return;
+    const at = view.pickFloor(ev);
+    blockDrag = { id: b.id, part: hitB.part, offset: at ? [b.x - at[0], b.y - at[1]] : [0, 0] };
     view.controls.enabled = false;
     ev.stopPropagation();
-    selectFan(id);
+    if (selectedBlock !== b.id) selectBlock(b.id);
   }, true);
-  window.addEventListener('pointermove', (ev) => { if (aiming) aimTo(ev); });
+  window.addEventListener('pointermove', (ev) => {
+    if (aiming) aimTo(ev);
+    else if (blockDrag) dragBlock(ev);
+  });
   const endAim = (): void => {
+    if (blockDrag) {
+      blockDrag = null;
+      view.controls.enabled = true;
+      if (composeWant && !rebuilding) composeNow(); // the throttled compose catches up on release
+      return;
+    }
     if (!aiming) return;
     aiming = null;
     view.controls.enabled = true;
@@ -379,6 +498,19 @@ async function main(): Promise<void> {
     const d = down;
     down = null;
     if (!d || ev.button !== 0 || Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 5) return;
+    if (placingBlock) {
+      const at = view.pickFloor(ev);
+      if (!at) return;
+      if (scenario.furniture.length >= MAX_BLOCKS) { showToast(`At most ${MAX_BLOCKS} furniture blocks.`); return; }
+      const candidate = blockFromPreset(placingBlock, [mm(at[0]), mm(at[1])], '');
+      const why = blockProblem(candidate, plan);
+      if (why) { showToast(why); return; }
+      const block = { ...candidate, id: newBlockId(scenario.furniture) }; // ids are only used up by placed blocks
+      setPlacingBlock(null);
+      setScenario({ ...scenario, furniture: [...scenario.furniture, block] });
+      selectBlock(block.id);
+      return;
+    }
     if (placing) {
       const at = view.pickFloor(ev);
       if (!at) return;

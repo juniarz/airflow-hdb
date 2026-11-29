@@ -1,6 +1,7 @@
 import type { Floorplan } from '../plan/schema';
 import { pointInPolygon } from '../plan/geometry';
 import { AIRCON, MAX_FANS, makeFan, type Fan } from '../sim/fans';
+import { FURNITURE_PRESETS, MAX_BLOCKS, canPlaceBlock, type Block } from '../plan/furniture';
 import {
   DEFAULT_PERF, PARTICLES_MAX, PARTICLES_STEP, PERF_MARGINS, PERF_RES2D, PERF_RESOLUTIONS, type PerfSettings,
 } from '../config';
@@ -10,6 +11,8 @@ export interface Scenario {
   windSpeed: number;
   open: Record<string, boolean>;
   fans: Fan[];
+  /** Furniture blocks, at most MAX_BLOCKS. */
+  furniture: Block[];
 }
 
 export const WIND_PRESETS = {
@@ -20,13 +23,14 @@ export const WIND_PRESETS = {
 
 export type WindPresetName = keyof typeof WIND_PRESETS;
 
-/** SW monsoon, every opening at its `initiallyOpen` state, no fans. */
+/** SW monsoon, every opening at its `initiallyOpen` state, no fans, no furniture. */
 export function defaultScenario(plan: Floorplan): Scenario {
   return {
     windFromDeg: WIND_PRESETS.sw.fromDeg,
     windSpeed: WIND_PRESETS.sw.speed,
     open: Object.fromEntries(plan.openings.map((o) => [o.id, o.initiallyOpen])),
     fans: [],
+    furniture: [],
   };
 }
 
@@ -70,7 +74,9 @@ export function openingPreset(plan: Floorplan, s: Scenario, p: 'allOpen' | 'allC
 // Hash: `#s=<cur>&a=<slotA>&b=<slotB>&p=<perf>` (a, b and p optional; p is encodePerf's
 // plain text, below). s, a and b are each the URL-safe base64
 // (`+/` -> `-_`, no padding) of the UTF-8 bytes of compact JSON:
-//   { w: [windFromDeg, windSpeed], o: { <openingId>: boolean }, f: [ [id, kind, pos, dir, level, openingId?, diameter?] ] }
+//   { w: [windFromDeg, windSpeed], o: { <openingId>: boolean }, f: [ [id, kind, pos, dir, level, openingId?, diameter?] ],
+//     u: [ [id, preset | null, x, y, length, width, height, bottom, rotationDeg] ] }
+// `u` (furniture) is left out when there is none; a payload without it decodes to no furniture.
 // Aircon outlets are always 0.8 x 0.15 m, so width and height are not encoded (decode restores them).
 // Base64url never contains `&` or `=`, so the fields split safely.
 // ---------------------------------------------------------------------------------------------
@@ -98,7 +104,8 @@ export function encodeScenario(s: Scenario): string {
     if (x.diameter !== undefined) row.push(x.diameter);
     return row;
   });
-  return toB64Url(JSON.stringify({ w: [s.windFromDeg, s.windSpeed], o: s.open, f }));
+  const u = s.furniture.map((b) => [b.id, b.preset ?? null, b.x, b.y, b.length, b.width, b.height, b.bottom, b.rotationDeg]);
+  return toB64Url(JSON.stringify({ w: [s.windFromDeg, s.windSpeed], o: s.open, f, ...(u.length ? { u } : {}) }));
 }
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -150,6 +157,38 @@ function decodeFans(raw: unknown, plan: Floorplan): Fan[] {
   return out;
 }
 
+/** Blocks from `u`: invalid ones (bad numbers, too big, centre outside the flat) are dropped; ids as for fans. */
+function decodeFurniture(raw: unknown, plan: Floorplan): Block[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Block[] = [];
+  const used = new Set<string>();
+  const ids = new Set<string>();
+  for (const r of raw) if (Array.isArray(r) && typeof r[0] === 'string') ids.add(r[0]);
+  let next = 1;
+  for (const r of raw) {
+    if (out.length >= MAX_BLOCKS) break;
+    if (!Array.isArray(r) || r.length !== 9) continue;
+    const [id, preset, x, y, length, width, height, bottom, rot] = r as unknown[];
+    const nums = [x, y, length, width, height, bottom, rot];
+    if (!nums.every(isNum)) continue;
+    const b: Block = {
+      id: '', x: x as number, y: y as number, length: length as number, width: width as number,
+      height: height as number, bottom: bottom as number, rotationDeg: (((rot as number) % 360) + 360) % 360,
+    };
+    if (typeof preset === 'string' && Object.prototype.hasOwnProperty.call(FURNITURE_PRESETS, preset)) b.preset = preset;
+    if (!canPlaceBlock(b, plan)) continue;
+    let bid = typeof id === 'string' && id !== '' && !used.has(id) ? id : '';
+    if (!bid) {
+      while (used.has(`b${next}`) || ids.has(`b${next}`)) next++;
+      bid = `b${next++}`;
+    }
+    used.add(bid);
+    b.id = bid;
+    out.push(b);
+  }
+  return out;
+}
+
 /**
  * Scenario from an encoded payload (what encodeScenario returns; a full `#s=...&a=...` hash is also
  * accepted and its `s` field used). Never throws: bad input gives the default, bad fields their default.
@@ -170,7 +209,7 @@ export function decodeScenario(hash: string, plan: Floorplan): Scenario {
         if (Object.prototype.hasOwnProperty.call(j.o, id) && typeof j.o[id] === 'boolean') open[id] = j.o[id] as boolean;
       }
     }
-    return { windFromDeg, windSpeed, open, fans: decodeFans(j.f, plan) };
+    return { windFromDeg, windSpeed, open, fans: decodeFans(j.f, plan), furniture: decodeFurniture(j.u, plan) };
   } catch {
     return def;
   }

@@ -8,6 +8,7 @@ import type { Floorplan } from '../plan/schema';
 import { CellType, cellCenter, idx, type Grid } from '../plan/voxelize';
 import { windVectorPlan } from '../sim/boundaries';
 import type { Fan } from '../sim/fans';
+import type { Block } from '../plan/furniture';
 import { planToWorld, worldToPlan } from './coords';
 
 export type View = 'top' | 'isoNE' | 'isoSW' | 'front';
@@ -28,6 +29,14 @@ export interface SceneHandles {
   setFans(fans: readonly Fan[], selectedId: string | null): void;
   /** Id of the standing fan whose arrow tip is under the pointer, or null. */
   pickFanTip(ev: PointerEvent): string | null;
+  /** Rebuilds the furniture meshes (one box each, plus a rotate handle on the selected one). */
+  setBlocks(blocks: readonly Block[], selectedId: string | null): void;
+  /** The block under the pointer: its rotate handle (nearest first) or its body; null if none. */
+  pickBlock(ev: PointerEvent): { id: string; part: 'body' | 'rotate' } | null;
+  /** Plan [x, y] where the pointer ray meets the horizontal plane at height `z`, or null. */
+  pickPlane(ev: PointerEvent, z: number): [number, number] | null;
+  /** Dev/test: world-space size and centre height of a block's box mesh, or null. */
+  blockMesh(id: string): { length: number; width: number; height: number; centreZ: number } | null;
   /** Renders one frame (call from the animation loop). */
   render(): void;
   /**
@@ -51,6 +60,18 @@ const Z_AXIS = new Vector3(0, 0, 1);
 /** Length (m) of the direction arrow beyond the hub. */
 const ARROW_LEN = 0.7;
 const Y_AXIS = new Vector3(0, 1, 0);
+const WOOD = new Color(0xa0703c);
+const WOOD_SELECTED = new Color(0xf59e0b);
+const HANDLE = new Color(0x1d4ed8);
+/** Radius (m) of a block's rotate handle. */
+const HANDLE_R = 0.09;
+
+/** Plan position of a block's rotate handle: its (+length, +width) corner. */
+export function blockHandlePlan(b: Block): [number, number] {
+  const t = (b.rotationDeg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+  const u = b.length / 2, v = b.width / 2;
+  return [b.x + u * c - v * s, b.y + u * s + v * c];
+}
 
 /** Plan (x, y, height) as a three.js world Vector3 (coords.ts: plan x -> x, plan y -> +z, height -> y). */
 const worldVec = (x: number, y: number, z: number): Vector3 => new Vector3(...planToWorld([x, y, z]));
@@ -290,8 +311,62 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0
     fanGroup.updateMatrixWorld(true);
   };
 
+  // Furniture: one box per block (at most 40), shared materials, rebuilt wholesale on every change.
+  const blockGroup = new Group();
+  scene.add(blockGroup);
+  const blockMat = new MeshLambertMaterial({ color: WOOD, transparent: true, opacity: 0.6, depthWrite: false });
+  const blockSelectedMat = new MeshLambertMaterial({ color: WOOD_SELECTED, transparent: true, opacity: 0.6, depthWrite: false });
+  const handleMat = new MeshLambertMaterial({ color: HANDLE });
+  const handleGeo = new SphereGeometry(HANDLE_R, 12, 8);
+  let blockBodies: Mesh[] = [];
+  let blockHandles: Mesh[] = [];
+  const setBlocks = (blocks: readonly Block[], selectedId: string | null) => {
+    for (const c of [...blockGroup.children]) blockGroup.remove(c);
+    blockBodies = [];
+    blockHandles = [];
+    for (const b of blocks) {
+      const body = new Mesh(boxGeo, b.id === selectedId ? blockSelectedMat : blockMat);
+      // local x = length, y = height, z = width; world yaw is minus the plan rotation (plan y -> world +z)
+      body.scale.set(b.length, b.height, b.width);
+      body.rotation.y = (-b.rotationDeg * Math.PI) / 180;
+      body.position.copy(worldVec(b.x, b.y, b.bottom + b.height / 2));
+      body.userData.blockId = b.id;
+      body.renderOrder = 4;
+      blockGroup.add(body);
+      blockBodies.push(body);
+      if (b.id === selectedId) {
+        const [hx, hy] = blockHandlePlan(b);
+        const handle = new Mesh(handleGeo, handleMat);
+        handle.position.copy(worldVec(hx, hy, b.bottom + b.height + HANDLE_R));
+        handle.userData.blockId = b.id;
+        blockGroup.add(handle);
+        blockHandles.push(handle);
+      }
+    }
+    blockGroup.updateMatrixWorld(true);
+  };
+  const plane = new Plane(new Vector3(0, 1, 0), 0);
+
   return {
-    renderer, device: dev, setFans, setGrid,
+    renderer, device: dev, setFans, setGrid, setBlocks,
+    pickBlock(ev) {
+      aim(ev);
+      const hh = raycaster.intersectObjects(blockHandles, false)[0];
+      if (hh) return { id: hh.object.userData.blockId as string, part: 'rotate' };
+      const hb = raycaster.intersectObjects(blockBodies, false)[0];
+      return hb ? { id: hb.object.userData.blockId as string, part: 'body' } : null;
+    },
+    pickPlane(ev, z) {
+      aim(ev);
+      plane.constant = -z; // world y = height
+      if (!raycaster.ray.intersectPlane(plane, hit)) return null;
+      const [px, py] = worldToPlan([hit.x, hit.y, hit.z]);
+      return [px, py];
+    },
+    blockMesh(id) {
+      const m = blockBodies.find((x) => x.userData.blockId === id);
+      return m ? { length: m.scale.x, width: m.scale.z, height: m.scale.y, centreZ: m.position.y } : null;
+    },
     pickFanTip(ev) {
       aim(ev);
       const h = raycaster.intersectObjects(tipHits, false)[0];

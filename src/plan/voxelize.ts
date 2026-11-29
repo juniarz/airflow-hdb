@@ -15,6 +15,12 @@ export interface Grid {
   roomId: Uint8Array; // 0 = outside, r+1 = plan.rooms[r]
   openingId: Uint16Array; // 0 = none, o+1 = plan.openings[o]
   structural: Uint8Array; // 1 = structural wall cell
+  /**
+   * Cell types as voxelize made them (openings at initiallyOpen, no wind boundaries, no furniture).
+   * composeCellTypes restores indoor and opening cells from it. Optional so hand-built test grids
+   * still type-check.
+   */
+  baseCellType?: Uint8Array;
 }
 
 export function idx(g: Grid, i: number, j: number, k: number): number {
@@ -181,11 +187,12 @@ export function voxelize(plan: Floorplan, dx: number, margin = 3): Grid {
       }
     }
   }
+  g.baseCellType = g.cellType.slice();
   return g;
 }
 
 /** Type for opening cell `c` (belonging to opening `o`) given its open state. */
-function openingState(plan: Floorplan, g: Grid, c: number, o: number, open: boolean): CellType {
+export function openingState(plan: Floorplan, g: Grid, c: number, o: number, open: boolean): CellType {
   if (!open) return CellType.SOLID;
   const op = plan.openings[o];
   const w = plan.walls.find((x) => x.id === op.wallId)!;

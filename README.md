@@ -24,6 +24,8 @@ Open the URL Vite prints.
 - **Wind**: drag the compass dial for direction, slider for speed (0 to 5 m/s), or the SW / NE / Calm presets.
 - **Openings**: tick windows and doors open or closed, or use All open / All closed / Night. Clicking an opening in the 3D view toggles it too.
 - **Fans**: add standing or ceiling fans (then click the floor), window fans on an open window, or a wall-mounted aircon (click the floor next to a wall inside a room). Each row sets speed, tilt (standing) or In/Out (window); drag a standing fan's arrow tip to aim it.
+- **Furniture**: pick a preset (bed, wardrobe, dining table, …), press "Add, then click the floor"
+  and click inside a room. See [Furniture](#furniture).
 - **Scenarios**: save the current setup into slot A or B, load or swap them.
 - **Slice height**, **Smoke** (particles from everywhere or from one opening) and **Arrows** on the slice.
 - **Cool air**: tints the slice blue by the share of the air that came out of a running aircon.
@@ -31,7 +33,7 @@ Open the URL Vite prints.
   is on, the room labels also show "· N% cool".
 - Drag to orbit the camera, scroll to zoom.
 
-The URL hash holds the current scenario (wind, openings, fans, and the A/B slots) and the
+The URL hash holds the current scenario (wind, openings, fans, furniture, and the A/B slots) and the
 performance settings, so a reload or a shared link restores them.
 
 ## Performance
@@ -53,6 +55,22 @@ The **Performance** section trades accuracy for speed:
 - The HUD shows the grid spacing, margin and particle count in effect.
 - `?dx=0.1`, `0.125`, `0.15` or `0.2` in the URL query overrides the resolution at start-up.
 - The 2D resolution control is disabled until 2D mode exists.
+
+## Furniture
+
+Furniture is drawn as solid boxes (semi-transparent wood colour). Air flows around them, and
+under raised ones such as table tops and wall cabinets.
+
+- Each row in the **Furniture** section sets x, y, length, width, height, bottom (height above
+  the floor) and rotation, or deletes the block. Out-of-range sizes are clamped to the limits
+  (sides 0.05–5 m, height 0.02–2.6 m, bottom + height at most 2.6 m). A centre outside the flat
+  is refused.
+- In the 3D view, drag a block to move it. Click a block to select it, then drag the blue
+  handle on its corner to rotate it. Rotation snaps to 15°; hold Shift to rotate freely.
+- A cell is solid when its centre is inside the box. A block thinner than one cell still gets
+  one layer of cells. Blocks only fill indoor air cells, so they never change walls or the
+  outdoors. A block in front of an open door blocks it.
+- Up to 40 blocks are kept in the URL with the rest of the scenario.
 
 ## Cool air
 
