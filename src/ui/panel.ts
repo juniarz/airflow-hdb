@@ -4,7 +4,7 @@ import { h } from './dom';
 import { createCompass } from './compass';
 import { createOpeningsList } from './openings';
 import { createSimControls } from './simControls';
-import { createStatsTable } from './statsTable';
+import { ACH_CAVEAT, createStatsTable } from './statsTable';
 import { createFansPanel, type FansPanel } from './fansPanel';
 import type { FanKind } from '../sim/fans';
 import { WIND_PRESETS, openingPreset, windPreset, type Scenario, type SlotName, type WindPresetName } from './scenario';
@@ -138,7 +138,7 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
     h('div', { className: 'row' }, loadA, loadB, swapBtn),
   );
 
-  root.append(section('Simulation', sim.el), wind, openings, fans.el, scenarios, slice, smoke, arrowSec, section('Rooms (1.1 m)', stats.el));
+  root.append(section('Simulation', sim.el), wind, openings, fans.el, scenarios, slice, smoke, arrowSec, section('Rooms (1.1 m)', stats.el, h('p', { id: 'ach-note', className: 'note', text: ACH_CAVEAT })));
 
   const panel: Panel = {
     sync(s) {

@@ -53,6 +53,7 @@ test('stats table has one row per room (10) with ACH numbers', async ({ page }) 
     expect(await achOf(page, id)).not.toBeNaN();
   }
   await expect(page.locator('.room-label')).toHaveCount(10);
+  await expect(page.locator('#ach-note')).toContainText('ACH is exaggerated');
 });
 
 test('unticking W-LD-W in checklist turns its 3D cells red and updates stats within 2 s', async ({ page }) => {

@@ -7,6 +7,10 @@ export interface StatsTable {
   update(stats: RoomStat[]): void;
 }
 
+/** Shown under the Rooms table: ACH is inflated by the one-storey domain (docs/results.md). */
+export const ACH_CAVEAT =
+  'ACH is exaggerated: the model has no space above the building, so wind is forced through the flat. Compare rooms with each other, not with the ratings.';
+
 export const fmtAch = (ach: number) => String(Math.round(ach));
 
 export function createStatsTable(plan: Floorplan): StatsTable {
