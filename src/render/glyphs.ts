@@ -43,13 +43,16 @@ export interface Glyphs {
   readonly visible: boolean;
   /** Number of glyphs drawn (0 while hidden). */
   readonly count: number;
+  /** Removes the glyphs from the scene and frees their geometry and material. */
+  dispose(): void;
 }
 
 /** Instanced cones every `spacing` m on the slice plane, pointing along the flow, coloured by speed. */
 export function createGlyphs(scene: Scene, g: Grid, spacing = 0.5): Glyphs {
   const sites = glyphSites(g, spacing);
   const geo = new ConeGeometry(RADIUS, 1, 8); // along +y, centred on the origin
-  const mesh = new InstancedMesh(geo, new MeshBasicMaterial(), Math.max(1, sites.length));
+  const mat = new MeshBasicMaterial();
+  const mesh = new InstancedMesh(geo, mat, Math.max(1, sites.length));
   mesh.name = 'glyphs';
   mesh.count = 0;
   mesh.visible = false;
@@ -95,6 +98,12 @@ export function createGlyphs(scene: Scene, g: Grid, spacing = 0.5): Glyphs {
     },
     setVisible(v) {
       mesh.visible = v;
+    },
+    dispose() {
+      scene.remove(mesh);
+      mesh.dispose(); // instance matrix and colour buffers
+      geo.dispose();
+      mat.dispose();
     },
   };
 }

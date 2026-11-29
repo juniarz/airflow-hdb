@@ -143,6 +143,13 @@ export interface Particles {
   readonly visible: boolean;
   /** One-off readback (debug/tests): mean plan y (m) and count of live particles. */
   stats(): Promise<{ meanY: number; count: number }>;
+  /** Number of particles allocated. */
+  readonly count: number;
+  /**
+   * Removes the streaks from the scene and frees their GPU buffers. Call only when no GPU work
+   * that uses them is in flight (the app's rebuild waits for that first).
+   */
+  dispose(): void;
 }
 
 /**
@@ -155,12 +162,15 @@ export function createParticles(h: SceneHandles, solver: LbmSolver, count = 2000
   const { device, renderer, scene } = h;
   const g = solver.grid;
   const units = makeUnits(g.dx);
+  count = Math.max(0, Math.floor(count));
+  // A zero-sized storage binding is invalid, so 0 particles still allocate one (dead, never drawn).
+  const alloc = Math.max(1, count);
 
-  const posArr = new Float32Array(count * 4);
-  for (let n = 0; n < count; n++) posArr[4 * n + 3] = 1e9; // dead until the first advance
+  const posArr = new Float32Array(alloc * 4);
+  for (let n = 0; n < alloc; n++) posArr[4 * n + 3] = 1e9; // dead until the first advance
   const posAttr = new StorageInstancedBufferAttribute(posArr, 4);
-  const tailAttr = new StorageInstancedBufferAttribute(new Float32Array(count * 4), 4);
-  const colAttr = new StorageInstancedBufferAttribute(new Float32Array(count * 4), 4);
+  const tailAttr = new StorageInstancedBufferAttribute(new Float32Array(alloc * 4), 4);
+  const colAttr = new StorageInstancedBufferAttribute(new Float32Array(alloc * 4), 4);
 
   // One line segment (vertex 0 = tail, vertex 1 = head) instanced per particle.
   const geo = new InstancedBufferGeometry();
@@ -242,7 +252,7 @@ export function createParticles(h: SceneHandles, solver: LbmSolver, count = 2000
       return lines.visible;
     },
     advance(steps) {
-      if (!lines.visible || steps <= 0 || seedCount === 0) return;
+      if (!lines.visible || steps <= 0 || seedCount === 0 || count === 0) return;
       const bg = bindGroup();
       if (!bg) return; // not rendered yet: Three creates the buffers on the first render
       const substeps = Math.min(16, Math.max(1, Math.ceil(steps / 4)));
@@ -276,9 +286,23 @@ export function createParticles(h: SceneHandles, solver: LbmSolver, count = 2000
     setVisible(v) {
       lines.visible = v;
     },
+    get count() {
+      return count;
+    },
+    dispose() {
+      scene.remove(lines);
+      geo.dispose();
+      mat.dispose();
+      for (const a of [posAttr, tailAttr, colAttr]) a.dispose();
+      params.destroy();
+      seeds?.destroy();
+      seeds = null;
+      seedCount = 0;
+      groups.clear();
+    },
     async stats() {
       const src = gpuOf(posAttr);
-      if (!src) return { meanY: NaN, count: 0 };
+      if (!src || count === 0) return { meanY: NaN, count: 0 };
       const staging = device.createBuffer({ size: count * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       const enc = device.createCommandEncoder();
       enc.copyBufferToBuffer(src, 0, staging, 0, count * 16);

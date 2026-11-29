@@ -1,7 +1,7 @@
 import {
   BoxGeometry, Color, ConeGeometry, CylinderGeometry, Group, HemisphereLight, DirectionalLight, InstancedMesh, Matrix4, Mesh,
   MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, Plane, PlaneGeometry, Quaternion, Raycaster, Scene, SphereGeometry,
-  Vector2, Vector3, WebGPURenderer,
+  Vector2, Vector3, WebGPURenderer, type Material,
 } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Floorplan } from '../plan/schema';
@@ -30,6 +30,11 @@ export interface SceneHandles {
   pickFanTip(ev: PointerEvent): string | null;
   /** Renders one frame (call from the animation loop). */
   render(): void;
+  /**
+   * Rebuilds the ground, wall and opening meshes for a new grid (renderer, camera and fans are kept).
+   * Opening colours restart at each opening's initiallyOpen; re-apply the scenario afterwards.
+   */
+  setGrid(g: Grid): void;
 }
 
 const WALL = new Color(0xc9ccd4);
@@ -60,7 +65,7 @@ function planBounds(plan: Floorplan) {
  * adapter/device request); without one, the renderer creates its own and `device` is read back
  * from `renderer.backend.device` after init.
  */
-export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g: Grid, device?: GPUDevice): Promise<SceneHandles> {
+export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g0: Grid, device?: GPUDevice): Promise<SceneHandles> {
   const renderer = new WebGPURenderer({ canvas, antialias: true, ...(device ? { device } : {}) } as ConstructorParameters<typeof WebGPURenderer>[0]);
   await renderer.init();
   const dev = (renderer.backend as unknown as { device: GPUDevice | null }).device;
@@ -77,72 +82,89 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
   const b = planBounds(plan);
   const target = worldVec(b.cx, b.cy, 0);
 
-  // Ground under the whole domain, just below the floor so the slice and walls sit on it.
-  const ground = new Mesh(
-    new PlaneGeometry(g.nx * g.dx, g.ny * g.dx),
-    new MeshBasicMaterial({ color: 0xd9dde4 }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.set((g.nx * g.dx) / 2 - g.margin, -0.01, (g.ny * g.dx) / 2 - g.margin);
-  scene.add(ground);
+  /** Ground, wall and opening meshes for grid `g` (everything in the scene that depends on the grid). */
+  const buildGrid = (g: Grid) => {
+    // Ground under the whole domain, just below the floor so the slice and walls sit on it.
+    const ground = new Mesh(
+      new PlaneGeometry(g.nx * g.dx, g.ny * g.dx),
+      new MeshBasicMaterial({ color: 0xd9dde4 }),
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set((g.nx * g.dx) / 2 - g.margin, -0.01, (g.ny * g.dx) / 2 - g.margin);
+    scene.add(ground);
 
-  // Wall cells: SOLID, 1 <= k <= nz-2, not part of an opening (openings get their own mesh, so a
-  // toggle only recolours). The flat's interior rows have no other SOLID cells, so this excludes the
-  // floor/ceiling slabs and leaves the margin (INLET/OUTLET/FLUID there) empty.
-  const wallCells: number[] = [];
-  const openingCellsList: number[] = [];
-  const openingOf: number[] = []; // instance -> opening index
-  for (let k = 1; k <= g.nz - 2; k++)
-    for (let j = 0; j < g.ny; j++)
-      for (let i = 0; i < g.nx; i++) {
-        const c = idx(g, i, j, k);
-        if (g.openingId[c] > 0) { openingCellsList.push(c); openingOf.push(g.openingId[c] - 1); }
-        else if (g.cellType[c] === CellType.SOLID) wallCells.push(c);
-      }
-  const cube = new BoxGeometry(g.dx, g.dx, g.dx);
-  const m = new Matrix4();
-  const placeCell = (mesh: InstancedMesh, n: number, c: number) => {
-    const i = c % g.nx, j = Math.floor(c / g.nx) % g.ny, k = Math.floor(c / (g.nx * g.ny));
-    const [x, y, z] = cellCenter(g, i, j, k);
-    const p = worldVec(x, y, z);
-    m.makeTranslation(p.x, p.y, p.z);
-    mesh.setMatrixAt(n, m);
+    // Wall cells: SOLID, 1 <= k <= nz-2, not part of an opening (openings get their own mesh, so a
+    // toggle only recolours). The flat's interior rows have no other SOLID cells, so this excludes the
+    // floor/ceiling slabs and leaves the margin (INLET/OUTLET/FLUID there) empty.
+    const wallCells: number[] = [];
+    const openingCellsList: number[] = [];
+    const openingOf: number[] = []; // instance -> opening index
+    for (let k = 1; k <= g.nz - 2; k++)
+      for (let j = 0; j < g.ny; j++)
+        for (let i = 0; i < g.nx; i++) {
+          const c = idx(g, i, j, k);
+          if (g.openingId[c] > 0) { openingCellsList.push(c); openingOf.push(g.openingId[c] - 1); }
+          else if (g.cellType[c] === CellType.SOLID) wallCells.push(c);
+        }
+    const cube = new BoxGeometry(g.dx, g.dx, g.dx);
+    const m = new Matrix4();
+    const placeCell = (mesh: InstancedMesh, n: number, c: number) => {
+      const i = c % g.nx, j = Math.floor(c / g.nx) % g.ny, k = Math.floor(c / (g.nx * g.ny));
+      const [x, y, z] = cellCenter(g, i, j, k);
+      const p = worldVec(x, y, z);
+      m.makeTranslation(p.x, p.y, p.z);
+      mesh.setMatrixAt(n, m);
+    };
+
+    const walls = new InstancedMesh(
+      cube,
+      new MeshLambertMaterial({ transparent: true, opacity: 0.35, depthWrite: false }),
+      Math.max(1, wallCells.length),
+    );
+    walls.name = 'walls';
+    walls.count = wallCells.length;
+    wallCells.forEach((c, n) => {
+      placeCell(walls, n, c);
+      walls.setColorAt(n, g.structural[c] ? WALL_STRUCTURAL : WALL);
+    });
+    walls.renderOrder = 2;
+    scene.add(walls);
+
+    const openings = new InstancedMesh(
+      cube,
+      new MeshLambertMaterial({ transparent: true, opacity: 0.55, depthWrite: false }),
+      Math.max(1, openingCellsList.length),
+    );
+    openings.name = 'openings';
+    openings.count = openingCellsList.length;
+    const instancesOf: number[][] = plan.openings.map(() => []);
+    openingCellsList.forEach((c, n) => {
+      placeCell(openings, n, c);
+      instancesOf[openingOf[n]].push(n);
+      openings.setColorAt(n, plan.openings[openingOf[n]].initiallyOpen ? OPEN : CLOSED);
+    });
+    openings.renderOrder = 3;
+    scene.add(openings);
+    for (const mesh of [walls, openings]) {
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+    return { ground, walls, openings, cube, instancesOf, openingOf };
   };
-
-  const walls = new InstancedMesh(
-    cube,
-    new MeshLambertMaterial({ transparent: true, opacity: 0.35, depthWrite: false }),
-    Math.max(1, wallCells.length),
-  );
-  walls.name = 'walls';
-  walls.count = wallCells.length;
-  wallCells.forEach((c, n) => {
-    placeCell(walls, n, c);
-    walls.setColorAt(n, g.structural[c] ? WALL_STRUCTURAL : WALL);
-  });
-  walls.renderOrder = 2;
-  scene.add(walls);
-
-  const openings = new InstancedMesh(
-    cube,
-    new MeshLambertMaterial({ transparent: true, opacity: 0.55, depthWrite: false }),
-    Math.max(1, openingCellsList.length),
-  );
-  openings.name = 'openings';
-  openings.count = openingCellsList.length;
-  const instancesOf: number[][] = plan.openings.map(() => []);
-  openingCellsList.forEach((c, n) => {
-    placeCell(openings, n, c);
-    instancesOf[openingOf[n]].push(n);
-    openings.setColorAt(n, plan.openings[openingOf[n]].initiallyOpen ? OPEN : CLOSED);
-  });
-  openings.renderOrder = 3;
-  scene.add(openings);
-  for (const mesh of [walls, openings]) {
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-  }
+  let grid = buildGrid(g0);
+  /** Replaces the grid meshes with ones for `g`; opening colours start at each opening's initiallyOpen. */
+  const setGrid = (g: Grid) => {
+    for (const mesh of [grid.ground, grid.walls, grid.openings]) {
+      scene.remove(mesh);
+      (mesh.material as Material).dispose();
+    }
+    grid.walls.dispose();
+    grid.openings.dispose();
+    grid.ground.geometry.dispose();
+    grid.cube.dispose();
+    grid = buildGrid(g);
+  };
 
   const camera = new PerspectiveCamera(45, 1, 0.1, 500);
   const controls = new OrbitControls(camera, canvas);
@@ -182,6 +204,7 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
   setView('isoSW');
 
   const setOpeningVisual = (o: number, open: boolean) => {
+    const { instancesOf, openings } = grid;
     const list = instancesOf[o];
     if (!list) throw new RangeError(`setOpeningVisual: no opening ${o}`);
     for (const n of list) openings.setColorAt(n, open ? OPEN : CLOSED);
@@ -243,7 +266,7 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
   };
 
   return {
-    renderer, device: dev, setFans,
+    renderer, device: dev, setFans, setGrid,
     pickFanTip(ev) {
       aim(ev);
       const h = raycaster.intersectObjects(tipHits, false)[0];
@@ -252,8 +275,8 @@ export async function createScene(canvas: HTMLCanvasElement, plan: Floorplan, g:
     scene, camera, controls, setView, setOpeningVisual,
     pickOpening(ev) {
       aim(ev);
-      const h = raycaster.intersectObject(openings, false)[0];
-      return h && h.instanceId !== undefined ? openingOf[h.instanceId] : null;
+      const h = raycaster.intersectObject(grid.openings, false)[0];
+      return h && h.instanceId !== undefined ? grid.openingOf[h.instanceId] : null;
     },
     pickFloor(ev) {
       aim(ev);

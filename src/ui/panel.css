@@ -30,3 +30,7 @@
 #panel .fan-row input[type=range] { width: 100px; }
 #toasts { position: fixed; left: 50%; top: 56px; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
 .toast { padding: 6px 12px; border-radius: 6px; background: #1f2430; color: #fff; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
+#panel select { font: inherit; }
+#panel select:disabled { color: #8a93a3; }
+#panel .hint { font-size: 11px; color: #5b6474; }
+#perf-busy { color: #2563eb; }

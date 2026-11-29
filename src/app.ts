@@ -1,6 +1,6 @@
 import raw from './plan/floorplan.json';
 import { validateFloorplan } from './plan/schema';
-import { idx, setOpening, voxelize, type Grid } from './plan/voxelize';
+import { CellType, idx, openingCells, setOpening, voxelize, type Grid } from './plan/voxelize';
 import { Vector3 } from 'three/webgpu';
 import { planToWorld } from './render/coords';
 import { assignWindBoundaries, windVectorPlan } from './sim/boundaries';
@@ -20,11 +20,13 @@ import { fanToGpu, makeFan, type FanKind } from './sim/fans';
 import { canPlaceFan, canPlaceWindowFan, dirToYawTilt, newFanId, showToast, yawToDir } from './ui/fans';
 import { createPanel, type SmokeMode } from './ui/panel';
 import {
-  buildHash, createSlots, decodeScenario, defaultScenario, parseHash, type Scenario, type SlotName,
+  buildHash, createSlots, decodePerf, decodeScenario, defaultScenario, parseHash, type Scenario, type SlotName,
 } from './ui/scenario';
+import { createPerfPanel } from './ui/perfPanel';
 import './ui/panel.css';
 import {
-  APP_MARGIN, BENCH_STEPS, MAX_BATCHES_IN_FLIGHT, MAX_STEPS_PER_FRAME, SLICE_HEIGHT, SLICE_READ_MS, STATS_HEIGHT, STATS_READ_MS,
+  BENCH_STEPS, MAX_BATCHES_IN_FLIGHT, MAX_STEPS_PER_FRAME, SLICE_HEIGHT, SLICE_READ_MS, STATS_HEIGHT, STATS_READ_MS, dxLabel,
+  type PerfSettings, type Resolution3d,
 } from './config';
 
 const $ = (id: string) => {
@@ -70,20 +72,10 @@ async function main(): Promise<void> {
 
   await status('Checking WebGPU…');
   const adapter = navigator.gpu ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) : null;
-
-  let dx: 0.1 | 0.125 = override ?? 0.1;
-  let g = voxelize(plan, dx, APP_MARGIN);
-  let check = checkGpuSupport(adapter, cellsOf(g));
-  let fellBack = false;
-  if (!check.ok && adapter && override === undefined) {
-    // Too big at 10 cm: the 12.5 cm grid may still fit.
-    const g125 = voxelize(plan, 0.125, APP_MARGIN);
-    const c125 = checkGpuSupport(adapter, cellsOf(g125));
-    if (c125.ok) { dx = 0.125; g = g125; check = c125; fellBack = true; }
+  if (!adapter) {
+    const c = checkGpuSupport(null, 0);
+    throw new UserFacingError(c.ok ? 'WebGPU is not available in this browser.' : c.reason);
   }
-  if (!check.ok) throw new UserFacingError(check.reason);
-  if (!adapter) throw new UserFacingError('WebGPU is not available in this browser.');
-
   const device = await adapter.requestDevice({
     requiredLimits: {
       maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
@@ -91,34 +83,70 @@ async function main(): Promise<void> {
     },
   });
 
-  if (override === undefined && !fellBack) {
-    await status('Measuring GPU speed…');
-    const rt = await benchmark(device, g, makeUnits(dx));
-    console.info(`benchmark at dx ${dx}: real-time factor ${rt.toFixed(2)}`);
-    dx = chooseDx(rt);
-    if (dx !== g.dx) {
-      await status('Building the 12.5 cm grid…');
-      g = voxelize(plan, dx, APP_MARGIN);
-    }
-  }
+  // Performance settings come from `p=` in the hash, before the first build; `?dx=` overrides the resolution (tests).
+  const urlState = parseHash(location.hash);
+  let perf: PerfSettings = decodePerf(urlState.p ?? '');
+  if (override !== undefined) perf = { ...perf, resolution: override };
 
-  const units = makeUnits(dx);
-  const solver = await LbmSolver.create(device, g, { units });
+  // Auto resolution: benchmarked at 10 cm on the first Auto build, or when the user picks Auto again; cached otherwise.
+  let autoDx: Resolution3d | null = null;
+  let rebench = false;
+  const fitOrThrow = (grid: Grid): Grid => {
+    const c = checkGpuSupport(adapter, cellsOf(grid));
+    if (!c.ok) throw new UserFacingError(c.reason);
+    return grid;
+  };
+  /** Grid for settings `s`, without benchmarking (null when Auto still has to be measured). Throws a UserFacingError if it does not fit. */
+  const plannedGrid = (s: PerfSettings): Grid | null => {
+    const dx = s.resolution === 'auto' ? (rebench ? null : autoDx) : s.resolution;
+    return dx === null ? null : fitOrThrow(voxelize(plan, dx, s.margin));
+  };
+  /** Measures Auto at margin `margin`: 10 cm if the GPU runs it in real time, else 12.5 cm; 12.5 cm if 10 cm does not fit. */
+  const measureAuto = async (margin: number): Promise<Grid> => {
+    rebench = false;
+    const g10 = voxelize(plan, 0.1, margin);
+    if (!checkGpuSupport(adapter, cellsOf(g10)).ok) {
+      autoDx = 0.125;
+      const g125 = voxelize(plan, 0.125, margin);
+      if (!checkGpuSupport(adapter, cellsOf(g125)).ok) fitOrThrow(g10); // report the 10 cm reason, as before
+      return g125;
+    }
+    await status('Measuring GPU speed…');
+    const rt = await benchmark(device, g10, makeUnits(0.1));
+    console.info(`benchmark at dx 0.1, margin ${margin}: real-time factor ${rt.toFixed(2)}`);
+    autoDx = chooseDx(rt);
+    if (autoDx === 0.1) return g10;
+    await status('Building the 12.5 cm grid…');
+    return fitOrThrow(voxelize(plan, autoDx, margin));
+  };
+
+  // Everything below that depends on the grid is rebuilt by rebuild(); the device, renderer, camera and panel are kept.
+  let g = plannedGrid(perf) ?? (await measureAuto(perf.margin));
+  let units = makeUnits(g.dx);
+  let solver = await LbmSolver.create(device, g, { units });
 
   const canvas = $('view') as HTMLCanvasElement;
   const view = await createScene(canvas, plan, g, device);
-  const slice = createSlice(view.scene, g);
   let sliceZ = SLICE_HEIGHT;
+  let slice = createSlice(view.scene, g);
   slice.setHeight(sliceZ);
-  const particles = createParticles(view, solver);
-  const glyphs = createGlyphs(view.scene, g);
+  let particles = createParticles(view, solver, perf.particles);
+  let glyphs = createGlyphs(view.scene, g);
   let lastSlice: { data: Float32Array; z: number } | null = null;
 
   // Scenario: wind, openings, fans. applyScenario diffs against the previous one.
   let selectedFan: string | null = null;
   let appliedFans: Scenario['fans'] | null = null;
   const visualOpen = new Map<string, boolean>(plan.openings.map((o) => [o.id, o.initiallyOpen]));
-  const applyScenario = (next: Scenario, prev: Scenario | null, forceWind = false): void => {
+  /**
+   * Applies `next` on top of `prev` (null: re-apply direction and boundaries). `force` also forgets
+   * what was applied before (opening states and fans), for a freshly voxelized grid and a new solver.
+   */
+  const applyScenario = (next: Scenario, prev: Scenario | null, force = false): void => {
+    if (force) {
+      for (const op of plan.openings) visualOpen.set(op.id, op.initiallyOpen); // voxelize's state
+      appliedFans = null;
+    }
     plan.openings.forEach((op, o) => {
       const want = next.open[op.id] ?? op.initiallyOpen;
       if (visualOpen.get(op.id) === want) return;
@@ -141,13 +169,12 @@ async function main(): Promise<void> {
       for (let n = 0; n < changed.length; n++) types[n] = g.cellType[changed[n]];
       if (changed.length) solver.setCellTypes(changed, types);
     }
-    if (forceWind || dirChanged || !prev || prev.windSpeed !== next.windSpeed) {
+    if (force || dirChanged || !prev || prev.windSpeed !== next.windSpeed) {
       const s = next.windSpeed / units.uScale;
       solver.setWind([s * dir[0], s * dir[1], 0]);
     }
   };
-  // URL state: `#s=<current>&a=<slot A>&b=<slot B>`, decoded on top of the defaults.
-  const urlState = parseHash(location.hash);
+  // URL state: `#s=<current>&a=<slot A>&b=<slot B>&p=<perf>`, decoded on top of the defaults.
   let scenario = urlState.s ? decodeScenario(urlState.s, plan) : defaultScenario(plan);
   applyScenario(scenario, null, true);
   const slots = createSlots();
@@ -159,12 +186,13 @@ async function main(): Promise<void> {
   let hashTimer: ReturnType<typeof setTimeout> | undefined;
   const scheduleHash = (): void => {
     clearTimeout(hashTimer);
-    hashTimer = setTimeout(() => history.replaceState(null, '', buildHash(scenario, slots.load('A'), slots.load('B'))), 300);
+    hashTimer = setTimeout(() => history.replaceState(null, '', buildHash(scenario, slots.load('A'), slots.load('B'), perf)), 300);
   };
 
   // Smoke: re-seeded when the mode changes, and when the seeding opening opens or closes.
   const smoke = { mode: 'off' as SmokeMode, opening: -1, seededOpen: false };
   const applySmoke = (): void => {
+    if (rebuilding) return; // the rebuild re-applies smoke with the new particles
     particles.setVisible(smoke.mode !== 'off');
     let note = '';
     if (smoke.mode === 'everywhere') particles.seedEverywhere();
@@ -178,11 +206,14 @@ async function main(): Promise<void> {
   };
 
   const sim = { playing: true, speed: 1 };
+  let arrowsOn = false;
+  let rebuilding = false;
   let simBase = 0; // completed steps at the last reset
   let inFlightSteps = 0;
   const labels = createLabels($('labels'), plan, view.camera);
   const setScenario = (next: Scenario): void => {
-    applyScenario(next, scenario);
+    // during a rebuild the solver is being replaced: the rebuild applies the latest scenario when it finishes
+    if (!rebuilding) applyScenario(next, scenario);
     scenario = next;
     panel.sync(next);
     scheduleHash();
@@ -197,6 +228,7 @@ async function main(): Promise<void> {
     onPlay: (p) => { sim.playing = p; },
     onSimSpeed: (f) => { sim.speed = f; },
     onReset: () => {
+      if (rebuilding) return; // a rebuild starts from rest anyway
       solver.reset();
       simBase = pacer.completedSteps + inFlightSteps;
       applyScenario(scenario, null, true);
@@ -209,8 +241,9 @@ async function main(): Promise<void> {
       applySmoke();
     },
     onArrows: (on) => {
+      arrowsOn = on;
       glyphs.setVisible(on);
-      if (on && lastSlice) glyphs.update(lastSlice.data, lastSlice.z, units.uScale);
+      if (on && lastSlice && !rebuilding) glyphs.update(lastSlice.data, lastSlice.z, units.uScale);
     },
     onPlaceMode: (kind) => setPlacing(kind),
     onAddWindowFan: (openingId) => {
@@ -277,13 +310,24 @@ async function main(): Promise<void> {
       },
       /** Speed (m/s) in the cell containing plan point (x, y, height). */
       speedAt: async (x: number, y: number, z: number) => {
+        await rebuildChain; // never read a solver that is being replaced
         const i = Math.floor((x + g.margin) / g.dx), j = Math.floor((y + g.margin) / g.dx), k = Math.floor(z / g.dx) + 1;
-        const c = await solver.readCells(new Uint32Array([idx(g, i, j, k)]));
+        const c = await track(solver.readCells(new Uint32Array([idx(g, i, j, k)])));
         return Math.hypot(c[0], c[1], c[2]) * units.uScale;
       },
+      /** Whether every cell of opening `id` is SOLID in the current grid (closed). */
+      openingIsSolid: (id: string) => {
+        const o = plan.openings.findIndex((op) => op.id === id);
+        return o >= 0 && openingCells(g, o).every((c) => g.cellType[c] === CellType.SOLID);
+      },
+      /** Requested and effective performance settings, whether a rebuild is running, and grid rebuilds so far. */
+      perf: () => ({ settings: perf, effective: effective(), rebuilding: rebuildBusy, rebuilds: gridRebuilds }),
     };
     (window as unknown as { __debug: unknown }).__debug = {
-      particleStats: () => particles.stats(),
+      particleStats: async () => {
+        await rebuildChain;
+        return track(particles.stats());
+      },
       glyphCount: () => glyphs.count,
     };
   }
@@ -340,21 +384,26 @@ async function main(): Promise<void> {
   });
 
   // Room stats: opening and interface samples gathered in one read, plus the 1.1 m slice, every STATS_READ_MS.
-  const fluxSamples = buildFluxSamples(plan, g);
-  const faceSamples = buildInterfaceSamples(plan, g);
-  const fluxIdx = sampleIndices(fluxSamples), faceIdx = interfaceIndices(faceSamples);
-  const gatherIdx = new Uint32Array(fluxIdx.length + faceIdx.length);
-  gatherIdx.set(fluxIdx, 0);
-  gatherIdx.set(faceIdx, fluxIdx.length);
-  const statsK = heightToK(g, STATS_HEIGHT);
+  // The sample lists depend on the grid, so rebuild() makes new ones.
+  const makeSamples = (grid: Grid) => {
+    const flux = buildFluxSamples(plan, grid);
+    const face = buildInterfaceSamples(plan, grid);
+    const fluxIdx = sampleIndices(flux), faceIdx = interfaceIndices(face);
+    const gather = new Uint32Array(fluxIdx.length + faceIdx.length);
+    gather.set(fluxIdx, 0);
+    gather.set(faceIdx, fluxIdx.length);
+    return { flux, face, nFlux: fluxIdx.length, gather, k: heightToK(grid, STATS_HEIGHT) };
+  };
+  let samples = makeSamples(g);
   const devHistory: { t: number; flows: Record<string, number>; rooms: ReturnType<typeof roomStats> }[] = [];
   let statsBusy = false, lastStats = -Infinity;
   const refreshStats = async (): Promise<void> => {
+    const sm = samples;
     // both copies are queued synchronously, right behind the latest steps
-    const [cellsData, sliceData] = await Promise.all([solver.readCells(gatherIdx), solver.readSlice(statsK)]);
-    const flows = openingFlows(fluxSamples, cellsData.subarray(0, 4 * fluxIdx.length), units, g);
-    const faceFlow = interfaceFlows(faceSamples, cellsData.subarray(4 * fluxIdx.length), units);
-    const st = roomStats(plan, g, flows, sliceData, statsK, units, faceSamples, faceFlow);
+    const [cellsData, sliceData] = await Promise.all([solver.readCells(sm.gather), solver.readSlice(sm.k)]);
+    const flows = openingFlows(sm.flux, cellsData.subarray(0, 4 * sm.nFlux), units, g);
+    const faceFlow = interfaceFlows(sm.face, cellsData.subarray(4 * sm.nFlux), units);
+    const st = roomStats(plan, g, flows, sliceData, sm.k, units, sm.face, faceFlow);
     panel.setStats(st);
     labels.update(st);
     if (import.meta.env.DEV) {
@@ -366,12 +415,9 @@ async function main(): Promise<void> {
     }
   };
 
-  $('status').hidden = true;
-  $('dx').textContent = `${dx * 100} cm`;
-  const cells = cellsOf(g);
-  const clock = new StepClock(MAX_STEPS_PER_FRAME);
-
-  const pacer = new GpuPacer(MAX_BATCHES_IN_FLIGHT);
+  let cells = cellsOf(g);
+  let clock = new StepClock(MAX_STEPS_PER_FRAME);
+  let pacer = new GpuPacer(MAX_BATCHES_IN_FLIGHT);
 
   let last = performance.now();
   let lastRead = -Infinity, reading = false;
@@ -387,11 +433,185 @@ async function main(): Promise<void> {
     if (info.reason !== 'destroyed') fail(new Error(`the GPU device was lost (${info.message || 'no reason given'}). Reload the page to restart.`));
   });
 
+  // Every promise that waits on GPU work using the grid objects (batches, readbacks) is tracked,
+  // so rebuild() can wait for all of them before destroying anything.
+  const inFlight = new Set<Promise<unknown>>();
+  const track = <T>(p: Promise<T>): Promise<T> => {
+    inFlight.add(p);
+    const done = () => { inFlight.delete(p); };
+    p.then(done, done);
+    return p;
+  };
+  const idle = async (): Promise<void> => {
+    do {
+      await device.queue.onSubmittedWorkDone();
+      await Promise.allSettled([...inFlight]);
+    } while (inFlight.size > 0);
+  };
+
+  // ---------------------------------------------------------------------------------------------
+  // Performance settings and the single rebuild path (also used by the 2D/3D switch later).
+  // ---------------------------------------------------------------------------------------------
+  const effective = () => ({ dx: g.dx, margin: g.margin, particles: particles.count });
+  const showEffective = (): void => {
+    $('dx').textContent = dxLabel(g.dx);
+    $('margin').textContent = `${g.margin} m`;
+    $('nparticles').textContent = String(particles.count);
+  };
+  let gridRebuilds = 0;
+  let rebuildBusy = false;
+  let rebuildQueued = false;
+  let rebuildChain: Promise<void> = Promise.resolve();
+
+  /** Re-applies smoke and arrows to freshly made particles and glyphs. */
+  const restoreViz = (): void => {
+    lastSlice = null; // a slice of the old grid does not fit the new glyphs
+    glyphs.setVisible(arrowsOn);
+    if (smoke.mode !== 'off') applySmoke();
+    else particles.setVisible(false);
+  };
+
+  /**
+   * One rebuild pass for the current `perf`: pause, wait until no batch or readback is in flight,
+   * then either rebuild the grid (destroy the solver, particles, slice, glyphs, stats samples and
+   * scene grid meshes; voxelize; recreate; re-apply the scenario with force) or only re-allocate
+   * the particles, then resume. Nothing happens if the effective settings already match.
+   */
+  const rebuildOnce = async (reason: string): Promise<void> => {
+    const want = perf;
+    const gridChange = want.margin !== g.margin
+      || (want.resolution === 'auto' ? rebench || autoDx !== g.dx : want.resolution !== g.dx);
+    const particleChange = want.particles !== particles.count;
+    if (!gridChange && !particleChange) return;
+
+    // Check the new grid fits before touching anything (Auto with a pending benchmark is checked as it runs).
+    let next: Grid | null = null;
+    if (gridChange) {
+      try {
+        next = plannedGrid(want);
+      } catch (e) {
+        if (!(e instanceof UserFacingError)) throw e;
+        showToast(e.message);
+        // back to what is in effect (Auto stays Auto if the current grid came from it)
+        const res = want.resolution === 'auto' && autoDx === g.dx ? 'auto' : (g.dx as Resolution3d);
+        perf = { ...want, resolution: res, margin: g.margin as PerfSettings['margin'] };
+        perfPanel.sync(perf);
+        scheduleHash();
+        return;
+      }
+    }
+
+    // 1. pause
+    rebuilding = true;
+    console.info(`rebuild (${reason}): ${gridChange ? `grid ${String(want.resolution)} / ${want.margin} m, ` : ''}${want.particles} particles`);
+    // 2. wait until no batches or readbacks are in flight
+    await idle();
+    if (!gridChange) {
+      particles.dispose();
+      particles = createParticles(view, solver, want.particles);
+      showEffective();
+      rebuilding = false;
+      restoreViz();
+      return;
+    }
+
+    $('mlups').textContent = '–';
+    $('rtf').textContent = '–';
+    $('status').hidden = false;
+    // 3. destroy the solver, particles, slice, glyphs and stats samples (scene grid meshes are swapped in 5)
+    particles.dispose();
+    glyphs.dispose();
+    slice.dispose();
+    solver.destroy();
+    // 4. voxelize at the new dx and margin (benchmarking Auto if it has to be measured)
+    if (!next) next = await measureAuto(want.margin);
+    else await status(`Building the ${dxLabel(next.dx)} grid…`);
+    g = next;
+    units = makeUnits(g.dx);
+    // 5. new solver and scene geometry
+    solver = await LbmSolver.create(device, g, { units });
+    view.setGrid(g);
+    slice = createSlice(view.scene, g);
+    slice.setHeight(sliceZ);
+    particles = createParticles(view, solver, want.particles);
+    glyphs = createGlyphs(view.scene, g);
+    samples = makeSamples(g);
+    cells = cellsOf(g);
+    // 6. re-apply the scenario on the fresh grid
+    applyScenario(scenario, null, true);
+    // the clock restarts: a new solver is at rest at t = 0
+    pacer = new GpuPacer(MAX_BATCHES_IN_FLIGHT);
+    clock = new StepClock(MAX_STEPS_PER_FRAME);
+    simBase = 0;
+    inFlightSteps = 0;
+    devHistory.length = 0;
+    lastRead = lastStats = -Infinity;
+    gridRebuilds++;
+    perfPanel.setAutoDx(autoDx);
+    showEffective();
+    $('status').hidden = true;
+    // 7. resume (smoke and arrows go back on in the same task, before any frame runs)
+    rebuilding = false;
+    restoreViz();
+  };
+
+  /**
+   * Rebuilds for the current `perf`. A request made while one is running is queued, and runs once
+   * after it with the latest settings. Resolves when no rebuild is left to run.
+   */
+  const rebuild = (reason: string): Promise<void> => {
+    if (rebuildBusy) {
+      rebuildQueued = true;
+      return rebuildChain;
+    }
+    rebuildBusy = true;
+    perfPanel.setBusy(true);
+    rebuildChain = (async () => {
+      try {
+        let r = reason;
+        do {
+          rebuildQueued = false;
+          await rebuildOnce(r);
+          r = 'queued';
+        } while (rebuildQueued);
+      } catch (e) {
+        fail(e);
+      } finally {
+        rebuildBusy = false;
+        perfPanel.setBusy(false);
+      }
+    })();
+    return rebuildChain;
+  };
+
+  const perfPanel = createPerfPanel(perf, (next) => {
+    // picking Auto again re-measures; any other resolution cancels a pending measurement
+    if (next.resolution !== 'auto') rebench = false;
+    else if (perf.resolution !== 'auto') rebench = true;
+    perf = next;
+    perfPanel.sync(perf);
+    scheduleHash();
+    void rebuild('settings');
+  });
+  // after the Simulation section
+  const panelRoot = $('panel');
+  panelRoot.insertBefore(perfPanel.el, panelRoot.children[1] ?? null);
+  perfPanel.setAutoDx(autoDx);
+  perfPanel.sync(perf);
+  showEffective();
+  $('status').hidden = true;
+
   view.renderer.setAnimationLoop(() => {
     try {
       const now = performance.now();
       const frameDt = Math.min(0.25, (now - last) / 1000);
       last = now;
+      if (rebuilding) {
+        // paused: no steps or readbacks while the grid objects are replaced; the scene still draws
+        view.render();
+        labels.frame();
+        return;
+      }
       // Submit only while fewer than MAX_BATCHES_IN_FLIGHT batches are outstanding. A blocked frame
       // still adds its time to the clock, whose budget is capped at one batch (64 steps), so the
       // next batch catches up within that cap and a slow GPU shows real time < 1, not a backlog.
@@ -403,7 +623,8 @@ async function main(): Promise<void> {
           particles.advance(steps);
           pacer.submitted(steps);
           inFlightSteps += steps;
-          device.queue.onSubmittedWorkDone().then(() => { pacer.completed(steps); inFlightSteps -= steps; }, fail);
+          const p = pacer;
+          track(device.queue.onSubmittedWorkDone().then(() => { p.completed(steps); inFlightSteps -= steps; }, fail));
         }
       }
 
@@ -417,7 +638,7 @@ async function main(): Promise<void> {
       if (!statsBusy && now - lastStats >= STATS_READ_MS) {
         statsBusy = true;
         lastStats = now;
-        refreshStats().catch(fail).finally(() => { statsBusy = false; });
+        track(refreshStats().catch(fail).finally(() => { statsBusy = false; }));
       }
 
       // Slice readback: the copy is queued right behind this frame's steps; the result lands
@@ -425,16 +646,16 @@ async function main(): Promise<void> {
       if (!reading && now - lastRead >= SLICE_READ_MS) {
         reading = true;
         lastRead = now;
-        const k = slice.k, z = sliceZ;
-        solver.readSlice(k)
+        const sl = slice, gl = glyphs, k = sl.k, z = sliceZ, uScale = units.uScale;
+        track(solver.readSlice(k)
           .then((data) => {
-            if (slice.k !== k) return;
-            slice.update(data, units.uScale);
+            if (sl.k !== k) return;
+            sl.update(data, uScale);
             lastSlice = { data, z };
-            glyphs.update(data, z, units.uScale);
+            gl.update(data, z, uScale);
           })
           .catch(fail)
-          .finally(() => { reading = false; });
+          .finally(() => { reading = false; }));
       }
 
       view.render();

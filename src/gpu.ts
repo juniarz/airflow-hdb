@@ -1,4 +1,5 @@
 /** WebGPU capability checks and the resolution choice. Pure, so it unit-tests in Node. */
+import { PERF_RESOLUTIONS, type Resolution3d } from './config';
 
 export type GpuCheck = { ok: true } | { ok: false; reason: string };
 
@@ -42,8 +43,8 @@ export function chooseDx(measuredRealTime: number, override?: number): 0.1 | 0.1
   return measuredRealTime < 1 ? 0.125 : 0.1;
 }
 
-/** `?dx=0.1` or `?dx=0.125` from a URL query string; anything else is ignored. */
-export function parseDxOverride(search: string): 0.1 | 0.125 | undefined {
+/** `?dx=` from a URL query string, one of the resolution options (0.1, 0.125, 0.15, 0.2); anything else is ignored. */
+export function parseDxOverride(search: string): Resolution3d | undefined {
   const v = Number(new URLSearchParams(search).get('dx'));
-  return v === 0.1 || v === 0.125 ? v : undefined;
+  return (PERF_RESOLUTIONS as readonly number[]).includes(v) ? (v as Resolution3d) : undefined;
 }

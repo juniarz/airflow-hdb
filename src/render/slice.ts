@@ -35,6 +35,8 @@ export interface Slice {
   mesh: Mesh;
   /** Grid row the slice shows; read this row with solver.readSlice(k). */
   readonly k: number;
+  /** Removes the slice from the scene and frees its geometry, material and texture. */
+  dispose(): void;
 }
 
 /**
@@ -78,6 +80,12 @@ export function createSlice(scene: Scene, g: Grid): Slice {
     mesh,
     get k() {
       return k;
+    },
+    dispose() {
+      scene.remove(mesh);
+      geo.dispose();
+      mat.dispose();
+      tex.dispose();
     },
     setHeight(z: number) {
       k = heightToK(g, z);

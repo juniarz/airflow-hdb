@@ -59,7 +59,7 @@ describe('D3Q19 neighbour set', () => {
 });
 
 describe.each([
-  [0.1, 3], [0.1, 6], [0.125, 3], [0.125, 6], [0.2, 3], [0.2, 6],
+  [0.1, 3], [0.1, 6], [0.125, 3], [0.125, 6], [0.15, 3], [0.15, 6], [0.2, 3], [0.2, 6],
 ])('voxelize thin walls at dx %s, margin %s', (dx, margin) => {
   const g = voxelize(plan, dx, margin);
 

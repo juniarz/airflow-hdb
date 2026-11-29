@@ -29,11 +29,28 @@ Open the URL Vite prints.
 - **Rooms**: mean speed, air changes per hour (ACH) and a rating at 1.1 m.
 - Drag to orbit the camera, scroll to zoom.
 
-The app picks a 10 cm or 12.5 cm grid from a quick GPU benchmark. Force one with
-`?dx=0.1` or `?dx=0.125` in the URL.
+The URL hash holds the current scenario (wind, openings, fans, and the A/B slots) and the
+performance settings, so a reload or a shared link restores them.
 
-The URL hash holds the current scenario (wind, openings, fans, and the A/B slots), so a
-reload or a shared link restores it.
+## Performance
+
+The **Performance** section trades accuracy for speed:
+
+| Preset | Resolution | Margin | Particles |
+|---|---|---|---|
+| Low | 20 cm | 3 m | 5 000 |
+| Medium | 12.5 cm | 6 m | 20 000 |
+| High | 10 cm | 6 m | 40 000 |
+
+- Each field can also be set on its own; the preset then shows **Custom**.
+- **Resolution** *Auto* (the default) runs a quick GPU benchmark once and picks 10 cm if the GPU
+  keeps up with real time, else 12.5 cm.
+- Changing resolution or margin rebuilds the grid and solver in place (a few seconds at 10 cm).
+  The scenario is kept and the simulation restarts from rest. Changing the particle count only
+  re-allocates the smoke particles.
+- The HUD shows the grid spacing, margin and particle count in effect.
+- `?dx=0.1`, `0.125`, `0.15` or `0.2` in the URL query overrides the resolution at start-up.
+- The 2D resolution control is disabled until 2D mode exists.
 
 ## Tests
 
