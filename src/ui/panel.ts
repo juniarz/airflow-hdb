@@ -63,6 +63,10 @@ export interface Panel {
   setMode(mode: SimMode, z2d: number): void;
   /** Turn live-wind auto-refresh on or off. */
   setLiveWindAutoRefresh(on: boolean): void;
+  /** Set smoke mode radio and opening select (for restoring from URL). */
+  setSmoke(mode: SmokeMode, openingIndex: number): void;
+  /** Set the cool-air checkbox (for restoring from URL). */
+  setCoolAir(on: boolean): void;
 }
 
 export const SLICE_PRESETS = [0.5, 1.1, 1.6] as const;
@@ -234,6 +238,13 @@ export function createPanel(root: HTMLElement, plan: Floorplan, initial: Scenari
       swapBtn.disabled = !(f.A && f.B);
     },
     setLiveWindAutoRefresh: (on) => liveWind.setAutoRefresh(on),
+    setSmoke(mode, openingIndex) {
+      for (const r of radios) r.r.checked = r.mode === mode;
+      if (mode === 'opening' && openingIndex >= 0 && openingIndex < plan.openings.length) {
+        smokeSel.value = plan.openings[openingIndex].id;
+      }
+    },
+    setCoolAir(on) { cool.checked = on; },
   };
   panel.setSlots({ A: false, B: false });
   panel.setMode('3d', 1.1);

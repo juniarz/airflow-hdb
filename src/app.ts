@@ -373,6 +373,10 @@ async function main(): Promise<void> {
     onSwapSlots: () => loadSlot(slots.swap(lastSlot ?? 'B')),
   });
   panel.setSlots({ A: slots.load('A') !== null, B: slots.load('B') !== null });
+  // Restore smoke and cool-air UI state from the URL hash.
+  panel.setSmoke(perf.smoke as SmokeMode, perf.smokeOpening);
+  if (smoke.mode !== 'off') applySmoke();
+  panel.setCoolAir(perf.coolOn);
   const loadSlot = (slot: SlotName): void => {
     const s = slots.load(slot);
     if (!s) return;
