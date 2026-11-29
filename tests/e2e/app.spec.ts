@@ -206,3 +206,27 @@ test('save A, change wind, save B, swap -> wind returns to A value', async ({ pa
   await page.reload();
   await expect(page.locator('#slot-swap')).toBeEnabled();
 });
+
+test('reset re-seeds smoke and clears the averaged() history', async ({ page }) => {
+  await ready(page);
+  await page.locator('#smoke-opening-id').selectOption('W-B2-S');
+  await page.locator('#smoke-opening').check();
+  const stats = () => page.evaluate(() => (window as any).__debug.particleStats() as Promise<{ meanY: number; count: number }>);
+  const simT = async () => parseFloat((await page.locator('#simt').textContent()) ?? '') || 0;
+  await expect.poll(async () => (await stats()).count, { timeout: 5_000 }).toBeGreaterThan(1000);
+  const seeded = await stats();
+  await expect.poll(simT, { timeout: 60_000 }).toBeGreaterThan(10);
+  const drifted = await stats();
+  const avgBefore = await page.evaluate(() => (window as any).__app.averaged(1000));
+  expect(avgBefore.tEnd).toBeGreaterThan(8);
+  await page.locator('#reset').click();
+  expect(drifted.meanY).toBeGreaterThan(seeded.meanY);
+  // back near the window, not left where the old flow carried them
+  await expect
+    .poll(async () => Math.abs((await stats()).meanY - seeded.meanY), { timeout: 5_000 })
+    .toBeLessThan(Math.abs(drifted.meanY - seeded.meanY) / 2);
+  console.log('reset particleStats', seeded, drifted, await stats());
+  await expect.poll(async () => page.evaluate(() => (window as any).__app.averaged(1000)?.samples ?? 0), { timeout: 10_000 }).toBeGreaterThan(0);
+  const avgAfter = await page.evaluate(() => (window as any).__app.averaged(1000));
+  expect(avgAfter.tEnd).toBeLessThan(5);
+});

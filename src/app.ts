@@ -200,6 +200,8 @@ async function main(): Promise<void> {
       solver.reset();
       simBase = pacer.completedSteps + inFlightSteps;
       applyScenario(scenario, null, true);
+      if (smoke.mode !== 'off') applySmoke(); // particles from the old flow would otherwise linger
+      devHistory.length = 0; // __app.averaged() must not mix pre-reset samples in
     },
     onSmoke: (mode, opening) => {
       smoke.mode = mode;
