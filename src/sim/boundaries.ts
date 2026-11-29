@@ -13,7 +13,8 @@ export function windVectorPlan(fromDeg: number, northAngleDeg: number): [number,
 
 /**
  * Mark side faces INLET (wind enters or runs tangentially) or OUTLET.
- * Only cells currently INLET/OUTLET with 1 <= k <= nz-2 are considered.
+ * Only cells currently INLET/OUTLET with 1 <= k <= nz-2 are considered; on a one-layer 2D grid
+ * (nz = 1, rasterize2d) the single layer k = 0.
  * Returns the indices whose type changed.
  */
 export function assignWindBoundaries(g: Grid, dirPlan: [number, number]): Uint32Array {
@@ -24,7 +25,8 @@ export function assignWindBoundaries(g: Grid, dirPlan: [number, number]): Uint32
   const jLo = inlet(dy);
   const jHi = inlet(-dy);
   const changed: number[] = [];
-  for (let k = 1; k <= g.nz - 2; k++) {
+  const kLo = g.nz === 1 ? 0 : 1, kHi = g.nz === 1 ? 0 : g.nz - 2;
+  for (let k = kLo; k <= kHi; k++) {
     for (let j = 0; j < g.ny; j++) {
       for (let i = 0; i < g.nx; i++) {
         const onI = i === 0 || i === g.nx - 1;

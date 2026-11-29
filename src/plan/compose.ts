@@ -11,10 +11,15 @@ import { CellType, openingState, type Grid } from './voxelize';
  * Furniture turns a composable cell SOLID only where it is FLUID after the openings, so it never
  * changes a wall or boundary cell, and a block over an open door blocks it.
  *
+ * `cellsOf` gives a block's cells (default furnitureCells; compose2d passes the 2D rule).
+ *
  * Returns a new array; `g` is not changed. Callers diff it against `g.cellType` and upload only the
  * changed cells.
  */
-export function composeCellTypes(g: Grid, plan: Floorplan, open: Record<string, boolean>, blocks: readonly Block[]): Uint8Array {
+export function composeCellTypes(
+  g: Grid, plan: Floorplan, open: Record<string, boolean>, blocks: readonly Block[],
+  cellsOf: (b: Block) => Uint32Array = (b) => furnitureCells(g, b),
+): Uint8Array {
   const base = g.baseCellType;
   if (!base) throw new Error('composeCellTypes: grid has no baseCellType (make it with voxelize)');
   const out = g.cellType.slice();
@@ -26,7 +31,7 @@ export function composeCellTypes(g: Grid, plan: Floorplan, open: Record<string, 
     else if (roomId[c]) out[c] = base[c];
   }
   for (const b of blocks) {
-    for (const c of furnitureCells(g, b)) if (out[c] === CellType.FLUID) out[c] = CellType.SOLID;
+    for (const c of cellsOf(b)) if (out[c] === CellType.FLUID) out[c] = CellType.SOLID;
   }
   return out;
 }

@@ -10,6 +10,9 @@ import { buildFluxSamples, buildInterfaceSamples, heightToK, interfaceFlows, int
 import { makeUnits, type Units } from '../../src/sim/units';
 import { Tracer, sourceCells } from '../../src/sim/tracer';
 import { roomCool } from '../../src/sim/stats';
+import { rasterize2d, setOpening2d, type Grid2D } from '../../src/sim2d/rasterize2d';
+import { LbmSolver2D, type SolverParams2D } from '../../src/sim2d/lbm2d';
+import { FAN_FORCE_2D, AIRCON_FORCE_2D, fanToGpu2d, segmentCells } from '../../src/sim2d/fans2d';
 
 declare global {
   interface Window {
@@ -41,7 +44,7 @@ function getDevice(): Promise<GPUDevice> {
  * Step in chunks so no single submit runs long enough to trip a GPU watchdog,
  * waiting for the queue every `awaitEvery` chunks (and at the end).
  */
-async function run(device: GPUDevice, solver: LbmSolver, steps: number, chunk = 250, awaitEvery = 4) {
+async function run(device: GPUDevice, solver: { step(n: number): void }, steps: number, chunk = 250, awaitEvery = 4) {
   let chunks = 0;
   for (let done = 0; done < steps; done += chunk) {
     solver.step(Math.min(chunk, steps - done));
@@ -758,4 +761,273 @@ window.gpuTests = {
     return out;
   },
 };
+
+// ---------------------------------------------------------------- 2D (D2Q9) ----------------------------------------------------------------
+
+interface FlatSim2D { device: GPUDevice; plan: Floorplan; grid: Grid2D; units: Units; solver: LbmSolver2D }
+
+/** Real flat sliced at height `z`; wind boundaries for `fromDeg`, wind `speed` m/s; openings all open or all closed when asked. */
+async function flatSim2d(o: { speed: number; fromDeg: number; dx?: number; margin?: number; z?: number; openings?: 'all' | 'none'; params?: Partial<SolverParams2D>; uMaxLat?: number }): Promise<FlatSim2D> {
+  const device = await getDevice();
+  const plan = validateFloorplan(raw);
+  const grid = rasterize2d(plan, o.dx ?? 0.05, o.margin ?? 6, o.z ?? 1.1);
+  const units = makeUnits(grid.dx, 5, o.uMaxLat ?? 0.1);
+  const solver = await LbmSolver2D.create(device, grid, { units, ...o.params });
+  if (o.openings) {
+    plan.openings.forEach((_, n) => {
+      const { indices, types } = setOpening2d(grid, plan, n, o.openings === 'all');
+      solver.setCellTypes(indices, types);
+    });
+  }
+  applyWind2d(solver, plan, units, o.speed, o.fromDeg);
+  return { device, plan, grid, units, solver };
+}
+
+function applyWind2d(solver: LbmSolver2D, plan: Floorplan, units: Units, speed: number, fromDeg: number): number {
+  const dir = windVectorPlan(fromDeg, plan.northAngleDeg);
+  const changed = assignWindBoundaries(solver.grid, dir);
+  solver.setCellTypes(changed, Uint8Array.from(changed, (c) => solver.grid.cellType[c]));
+  const s = speed / units.uScale;
+  solver.setWind([s * dir[0], s * dir[1]]);
+  return changed.length;
+}
+
+/** Standing fan nearest the room centroid with >= minClear m FLUID ahead along +x or -x and its whole segment FLUID. */
+function placeStanding2d(grid: Grid2D, plan: Floorplan, roomId: string, minClear: number) {
+  const room = plan.rooms.find((r) => r.id === roomId)!;
+  const [x0, y0] = centroid(room.polygon);
+  const i0 = Math.round((x0 + grid.margin) / grid.dx - 0.5), j0 = Math.round((y0 + grid.margin) / grid.dx - 0.5);
+  const fluid = (i: number, j: number) => i >= 0 && j >= 0 && i < grid.nx && j < grid.ny && grid.cellType[i + grid.nx * j] === CellType.FLUID;
+  const reach = Math.round(1.5 / grid.dx);
+  for (let r = 0; r <= reach; r++) {
+    for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+      if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
+      const i = i0 + di, j = j0 + dj;
+      for (const sx of [1, -1]) {
+        let n = 0;
+        while (fluid(i + sx * (n + 1), j)) n++;
+        if (n * grid.dx < minClear) continue;
+        const [x, y] = cellCenter(grid, i, j, 0);
+        const fan: Fan = { ...makeFan('standing', [x, y], plan), dir: [sx, 0, 0], level: 3 };
+        const gpu = fanToGpu2d(fan, grid)!;
+        if (!segmentCells(gpu).every(([a, b]) => fluid(a, b))) continue;
+        return { fan, clearM: n * grid.dx, i, j };
+      }
+    }
+  }
+  throw new Error(`placeStanding2d: no spot in ${roomId}`);
+}
+
+/** Inward (outside -> room) 2D flow, m²/s per metre of height, summed over the openings whose id starts with `prefix`. */
+function inward2d(plan: Floorplan, flows: Float64Array, prefix: string): number {
+  let sum = 0;
+  plan.openings.forEach((op, o) => {
+    if (!op.id.startsWith(prefix)) return;
+    sum += op.rooms[0] === 'outside' ? flows[o] : -flows[o];
+  });
+  return sum;
+}
+
+Object.assign(window.gpuTests, {
+  async rest2d(opts: { dx?: number; margin?: number } = {}) {
+    const { device, grid, solver } = await flatSim2d({ speed: 0, fromDeg: 225, dx: opts.dx, margin: opts.margin });
+    const m0 = scan(grid, await solver.readField()).mass;
+    await run(device, solver, 1000);
+    const r = scan(grid, await solver.readField());
+    solver.destroy();
+    return { nx: grid.nx, ny: grid.ny, t: 1000, nonFinite: r.nonFinite, maxSpeed: r.maxU, massDrift: Math.abs(r.mass - m0) / m0 };
+  },
+
+  async poiseuille2d() {
+    const device = await getDevice();
+    const nx = 4, ny = 34;
+    const grid = emptyGrid(nx, ny, 1);
+    for (let i = 0; i < nx; i++) {
+      grid.cellType[i] = CellType.SOLID;
+      grid.cellType[i + nx * (ny - 1)] = CellType.SOLID;
+    }
+    const tau0 = 0.8, Fx = 1e-6, steps = 20000;
+    const solver = await LbmSolver2D.create(device, grid, { units: makeUnits(0.1), tau0, cs: 0, wrap: true, bodyForce: [Fx, 0] });
+    await run(device, solver, steps, 1000);
+    const field = await solver.readField();
+    const nu = (tau0 - 0.5) / 3;
+    const analytic = (y: number) => (Fx / (2 * nu)) * (y - 0.5) * (ny - 1.5 - y);
+    const uMax = analytic((ny - 1) / 2);
+    let maxRelError = 0, maxUy = 0;
+    const profile: number[] = [];
+    for (let j = 1; j < ny - 1; j++) {
+      for (let i = 0; i < nx; i++) {
+        const c = i + nx * j;
+        const e = Math.abs(field[4 * c] - analytic(j)) / uMax;
+        maxRelError = Number.isFinite(e) ? Math.max(maxRelError, e) : Infinity;
+        maxUy = Math.max(maxUy, Math.abs(field[4 * c + 1]));
+      }
+      profile.push(field[4 * nx * j]);
+    }
+    solver.destroy();
+    return { t: steps, uMax, uCentre: field[4 * nx * 16], maxRelError, maxUy, profile };
+  },
+
+  async stability2d(opts: { speed: number; fromDeg: number; seconds: number; dx?: number; margin?: number; z?: number }) {
+    const { device, grid, units, solver } = await flatSim2d({ ...opts, openings: 'all' });
+    const steps = Math.round(opts.seconds * units.stepsPerSecond);
+    await device.queue.onSubmittedWorkDone();
+    const t0 = performance.now();
+    await run(device, solver, steps, 1000, 4);
+    const elapsedMs = performance.now() - t0;
+    const field = await solver.readField();
+    const r = scan(grid, field);
+    let maxIndoorU = 0;
+    for (let c = 0; c < grid.cellType.length; c++) {
+      if (grid.cellType[c] !== CellType.FLUID || grid.roomId[c] === 0) continue;
+      maxIndoorU = Math.max(maxIndoorU, Math.hypot(field[4 * c], field[4 * c + 1]));
+    }
+    solver.destroy();
+    const simulatedS = steps * units.dt;
+    return {
+      nx: grid.nx, ny: grid.ny, cells: grid.cellType.length, steps, dx: grid.dx, simulatedS,
+      nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale, maxIndoorSpeedMs: maxIndoorU * units.uScale,
+      elapsedMs, realTimeFactor: simulatedS / (elapsedMs / 1000), mlups: (grid.cellType.length * steps) / (elapsedMs * 1000),
+    };
+  },
+
+  /** Diagnostic: max |u| (and where, and its cell type / room) every `every` s of simulated time. */
+  async trace2d(opts: { speed: number; fromDeg: number; seconds: number; every: number; dx?: number; margin?: number; z?: number; params?: Partial<SolverParams2D>; uMaxLat?: number }) {
+    const { device, grid, units, solver } = await flatSim2d({ ...opts, openings: 'all' });
+    const trace: object[] = [];
+    for (let t = opts.every; t <= opts.seconds + 1e-9; t += opts.every) {
+      await run(device, solver, Math.round(opts.every * units.stepsPerSecond), 1000);
+      const f = await solver.readField();
+      let best = 0, at = -1, nonFinite = 0, rhoMin = Infinity, rhoMax = -Infinity;
+      for (let c = 0; c < grid.cellType.length; c++) {
+        if (grid.cellType[c] === CellType.SOLID) continue;
+        const s = Math.hypot(f[4 * c], f[4 * c + 1]);
+        if (!Number.isFinite(s)) { nonFinite++; continue; }
+        rhoMin = Math.min(rhoMin, f[4 * c + 3]); rhoMax = Math.max(rhoMax, f[4 * c + 3]);
+        if (s > best) { best = s; at = c; }
+      }
+      trace.push({ t: +t.toFixed(2), maxMs: +(best * units.uScale).toFixed(2), i: at % grid.nx, j: Math.floor(at / grid.nx), type: grid.cellType[at], room: grid.roomId[at], nonFinite, rhoMin: +rhoMin.toFixed(4), rhoMax: +rhoMax.toFixed(4) });
+      if (nonFinite) break;
+    }
+    solver.destroy();
+    return { nx: grid.nx, ny: grid.ny, trace };
+  },
+
+  /**
+   * Throughput only: `steps` steps at app-sized batches of `batch`, awaiting every batch, after `warmup`
+   * steps (default 5000: the GPU clocks up over the first few seconds, and a 500-step warm-up read ~2x low).
+   */
+  async perf2d(opts: { dx?: number; margin?: number; steps: number; batch: number; warmup?: number }) {
+    const { device, grid, units, solver } = await flatSim2d({ speed: 2.5, fromDeg: 225, dx: opts.dx, margin: opts.margin, openings: 'all' });
+    await run(device, solver, opts.warmup ?? 5000, opts.batch, 1);
+    const t0 = performance.now();
+    await run(device, solver, opts.steps, opts.batch, 1);
+    const elapsedMs = performance.now() - t0;
+    solver.destroy();
+    const simulatedS = opts.steps * units.dt;
+    return {
+      nx: grid.nx, ny: grid.ny, cells: grid.cellType.length, dx: grid.dx, stepsPerSecondNeeded: units.stepsPerSecond,
+      elapsedMs, mlups: (grid.cellType.length * opts.steps) / (elapsedMs * 1000), realTimeFactor: simulatedS / (elapsedMs / 1000),
+    };
+  },
+
+  /** SW wind on the 2D slice, all openings open: mean inward 2D flow over the south panels. */
+  async sw2d(opts: { speed: number; fromDeg: number; spinup: number; average: number; dx?: number; margin?: number; z?: number }) {
+    const { device, plan, grid, units, solver } = await flatSim2d({ ...opts, openings: 'all' });
+    await run(device, solver, Math.round(opts.spinup * units.stepsPerSecond), 1000);
+    const samples = buildFluxSamples(plan, grid);
+    const indices = sampleIndices(samples);
+    const every = 100;
+    const n = Math.max(1, Math.round((opts.average * units.stepsPerSecond) / every));
+    const mean = new Float64Array(samples.length);
+    for (let s = 0; s < n; s++) {
+      await run(device, solver, every);
+      // openingFlows sums rho u.n uScale dx² over FLUID sample cells; / dx gives m²/s per metre of height.
+      const flows = openingFlows(samples, await solver.readCells(indices), units, grid);
+      flows.forEach((f, o) => { mean[o] += f / grid.dx / n; });
+    }
+    const field = scan(grid, await solver.readField());
+    const perOpening: Record<string, number> = {};
+    plan.openings.forEach((op, o) => { perOpening[op.id] = +mean[o].toFixed(4); });
+    solver.destroy();
+    return {
+      t: solver.t, nonFinite: field.nonFinite, maxSpeedMs: field.maxU * units.uScale,
+      inwardB2S: inward2d(plan, mean, 'W-B2-S'), inwardLDS: inward2d(plan, mean, 'W-LD-S'),
+      inwardMBS: inward2d(plan, mean, 'W-MB-S'), inwardB3S: inward2d(plan, mean, 'W-B3-S'), perOpening,
+    };
+  },
+
+  /** 2D standing fan calibration: still air, all openings closed, living_dining, speed on the axis `ahead` m in front after `seconds` per level. */
+  async fan2d(opts: { seconds: number; ahead: number; dx?: number; margin?: number; z?: number }) {
+    const { device, plan, grid, units, solver } = await flatSim2d({ speed: 0, fromDeg: 225, dx: opts.dx, margin: opts.margin ?? 3, z: opts.z, openings: 'none' });
+    const { fan, clearM, i, j } = placeStanding2d(grid, plan, 'living_dining', 1.5);
+    const sx = fan.dir[0];
+    const probe = Uint32Array.from([i + sx * Math.round(opts.ahead / grid.dx) + grid.nx * j]);
+    const axis = [0.25, 0.5, 1.0, 1.5].map((d) => i + sx * Math.round(d / grid.dx) + grid.nx * j);
+    const steps = Math.round(opts.seconds * units.stepsPerSecond);
+    const levels: Record<string, { snapshotMs: number; lastSecondMeanMs: number; axisMs: number[] }> = {};
+    let nonFinite = 0, maxSpeedMs = 0, cells = 0;
+    for (const level of [1, 2, 3] as const) {
+      solver.reset();
+      const gpu = fanToGpu2d({ ...fan, level }, grid)!;
+      cells = segmentCells(gpu).length;
+      solver.setFans([gpu]);
+      const tail = Math.round(units.stepsPerSecond), every = 50;
+      await run(device, solver, steps - tail, 1000);
+      let sum = 0, n = 0;
+      for (let s = 0; s < tail; s += every) {
+        await run(device, solver, every);
+        const f = await solver.readCells(probe);
+        sum += Math.hypot(f[0], f[1]) * units.uScale; n++;
+      }
+      const f = await solver.readCells(probe);
+      const ax = await solver.readCells(Uint32Array.from(axis));
+      const r = scan(grid, await solver.readField());
+      nonFinite += r.nonFinite;
+      maxSpeedMs = Math.max(maxSpeedMs, r.maxU * units.uScale);
+      levels[level] = {
+        snapshotMs: Math.hypot(f[0], f[1]) * units.uScale, lastSecondMeanMs: sum / n,
+        axisMs: axis.map((_, q) => +(Math.hypot(ax[4 * q], ax[4 * q + 1]) * units.uScale).toFixed(3)),
+      };
+    }
+    solver.destroy();
+    return {
+      dx: grid.dx, fanPos: fan.pos, dir: fan.dir, clearAheadM: clearM, segmentCells: cells, force: FAN_FORCE_2D,
+      levels, nonFinite, maxSpeedMs,
+      level1Ms: levels[1].lastSecondMeanMs, level2Ms: levels[2].lastSecondMeanMs, level3Ms: levels[3].lastSecondMeanMs,
+    };
+  },
+
+  /** Diagnostic: 2D aircon in main_bed, still air, all closed; mean |u| over 3 cells across the jet at hub + `ahead` m (horizontal). */
+  async aircon2d(opts: { seconds: number; ahead: number; dx?: number }) {
+    const { device, plan, grid, units, solver } = await flatSim2d({ speed: 0, fromDeg: 225, dx: opts.dx, margin: 3, openings: 'none' });
+    const { fan, wall } = pickAircon(voxelize(plan, grid.dx, 3), plan, 'main_bed');
+    const g0 = fanToGpu2d(fan, grid)!;
+    const h = Math.hypot(fan.dir[0], fan.dir[1]);
+    const px = fan.pos[0] + (fan.dir[0] / h) * opts.ahead, py = fan.pos[1] + (fan.dir[1] / h) * opts.ahead;
+    const pi = Math.floor((px + grid.margin) / grid.dx), pj = Math.floor((py + grid.margin) / grid.dx);
+    const alongI = Math.abs(g0.normal[1]) >= Math.abs(g0.normal[0]); // tangent along i
+    const probe = Uint32Array.from([-1, 0, 1].map((a) => pi + (alongI ? a : 0) + grid.nx * (pj + (alongI ? 0 : a))));
+    const steps = Math.round(opts.seconds * units.stepsPerSecond);
+    const levels: Record<string, number> = {};
+    let nonFinite = 0;
+    for (const level of [1, 2, 3] as const) {
+      solver.reset();
+      solver.setFans([fanToGpu2d({ ...fan, level }, grid)!]);
+      const tail = Math.round(units.stepsPerSecond), every = 50;
+      await run(device, solver, steps - tail, 1000);
+      let sum = 0, n = 0;
+      for (let s = 0; s < tail; s += every) {
+        await run(device, solver, every);
+        const f = await solver.readCells(probe);
+        for (let q = 0; q < 3; q++) sum += Math.hypot(f[4 * q], f[4 * q + 1]) * units.uScale;
+        n += 3;
+      }
+      levels[level] = +(sum / n).toFixed(3);
+      nonFinite += scan(grid, await solver.readField()).nonFinite;
+    }
+    solver.destroy();
+    return { dx: grid.dx, wall, fanPos: fan.pos, segmentCells: segmentCells(g0).length, force: AIRCON_FORCE_2D, levels, nonFinite };
+  },
+});
 window.gpuReady = true;

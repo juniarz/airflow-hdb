@@ -119,11 +119,10 @@ function inSide(half: number, dx: number, u: number): boolean {
 }
 
 /**
- * Indoor cells (roomId != 0, so never walls, outdoor or boundary cells) of block `b`: centre inside
- * the rotated rectangle, height in [bottom, bottom + height). A block thinner than one cell in z
- * takes the single layer containing its mid-height. Ascending cell order.
+ * Plan columns (i + nx j) whose cell centre lies inside block `b`'s rotated footprint, using the
+ * thin-side rule of inSide. Shared by furnitureCells and the 2D furnitureCells2d.
  */
-export function furnitureCells(g: Grid, b: Block): Uint32Array {
+export function blockColumns(g: Grid, b: Block): number[] {
   const th = (b.rotationDeg * Math.PI) / 180;
   const c = Math.cos(th), s = Math.sin(th);
   const hl = b.length / 2, hw = b.width / 2;
@@ -133,7 +132,36 @@ export function furnitureCells(g: Grid, b: Block): Uint32Array {
   const i1 = Math.min(g.nx - 1, Math.ceil((b.x + rx + g.margin) / g.dx) + 1);
   const j0 = Math.max(0, Math.floor((b.y - ry + g.margin) / g.dx) - 1);
   const j1 = Math.min(g.ny - 1, Math.ceil((b.y + ry + g.margin) / g.dx) + 1);
+  const cols: number[] = [];
+  for (let j = j0; j <= j1; j++) {
+    for (let i = i0; i <= i1; i++) {
+      const px = (i + 0.5) * g.dx - g.margin - b.x, py = (j + 0.5) * g.dx - g.margin - b.y;
+      const u = px * c + py * s, v = -px * s + py * c;
+      if (inSide(hl, g.dx, u) && inSide(hw, g.dx, v)) cols.push(i + g.nx * j);
+    }
+  }
+  return cols;
+}
 
+/**
+ * Whether a layer of cells `dx` tall centred at height `z` belongs to block `b`: its centre z in
+ * [bottom, bottom + height), or, for a block thinner than dx, the layer [z - dx/2, z + dx/2)
+ * contains the block's mid-height (the same rule furnitureCells applies per cell row).
+ */
+export function blockCoversHeight(b: Block, dx: number, z: number): boolean {
+  if (b.height < dx) {
+    const mid = b.bottom + b.height / 2;
+    return mid >= z - dx / 2 - 1e-9 && mid < z + dx / 2 - 1e-9;
+  }
+  return z >= b.bottom - 1e-9 && z < b.bottom + b.height - 1e-9;
+}
+
+/**
+ * Indoor cells (roomId != 0, so never walls, outdoor or boundary cells) of block `b`: centre inside
+ * the rotated rectangle, height in [bottom, bottom + height). A block thinner than one cell in z
+ * takes the single layer containing its mid-height. Ascending cell order.
+ */
+export function furnitureCells(g: Grid, b: Block): Uint32Array {
   // cell k spans heights [(k - 1) dx, k dx), centre (k - 0.5) dx
   let k0: number, k1: number;
   if (b.height < g.dx) {
@@ -145,14 +173,7 @@ export function furnitureCells(g: Grid, b: Block): Uint32Array {
   k0 = Math.max(1, k0);
   k1 = Math.min(g.nz - 2, k1);
 
-  const cols: number[] = [];
-  for (let j = j0; j <= j1; j++) {
-    for (let i = i0; i <= i1; i++) {
-      const px = (i + 0.5) * g.dx - g.margin - b.x, py = (j + 0.5) * g.dx - g.margin - b.y;
-      const u = px * c + py * s, v = -px * s + py * c;
-      if (inSide(hl, g.dx, u) && inSide(hw, g.dx, v)) cols.push(i + g.nx * j);
-    }
-  }
+  const cols = blockColumns(g, b);
   const out: number[] = [];
   for (let k = k0; k <= k1; k++) {
     for (const col of cols) {
@@ -161,4 +182,13 @@ export function furnitureCells(g: Grid, b: Block): Uint32Array {
     }
   }
   return Uint32Array.from(out);
+}
+
+/**
+ * The 2D counterpart of furnitureCells for a one-layer grid (nz = 1) at height `z`: the indoor
+ * columns of `b` when blockCoversHeight(b, dx, z), else none. Ascending cell order.
+ */
+export function furnitureCells2d(g: Grid, b: Block, z: number): Uint32Array {
+  if (!blockCoversHeight(b, g.dx, z)) return new Uint32Array(0);
+  return Uint32Array.from(blockColumns(g, b).filter((c) => g.roomId[c] !== 0));
 }

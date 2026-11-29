@@ -84,13 +84,29 @@ function wallCoords(w: Wall, f: WallFrame, x: number, y: number): [number, numbe
 }
 
 export function voxelize(plan: Floorplan, dx: number, margin = 3): Grid {
+  const nz = Math.round(plan.ceiling / dx) + 2;
+  // k = 0 and nz-1 are the floor and ceiling slabs; cell k's centre is at (k - 0.5) dx.
+  const heights = Array.from({ length: nz }, (_, k) => (k === 0 || k === nz - 1 ? null : (k - 0.5) * dx));
+  return rasterizeLayers(plan, dx, margin, heights);
+}
+
+/** Cell counts along plan x and y for `dx` and `margin` (shared by voxelize and rasterize2d). */
+export function planGridSize(plan: Floorplan, dx: number, margin: number): { nx: number; ny: number } {
   let W = 0, D = 0;
   for (const w of plan.walls) for (const p of [w.a, w.b]) { W = Math.max(W, p[0]); D = Math.max(D, p[1]); }
   for (const r of plan.rooms) for (const p of r.polygon) { W = Math.max(W, p[0]); D = Math.max(D, p[1]); }
+  return { nx: Math.ceil((W + 2 * margin) / dx), ny: Math.ceil((D + 2 * margin) / dx) };
+}
 
-  const nx = Math.ceil((W + 2 * margin) / dx);
-  const ny = Math.ceil((D + 2 * margin) / dx);
-  const nz = Math.round(plan.ceiling / dx) + 2;
+/**
+ * The voxelize rules over an arbitrary stack of layers: `heights[k]` is the height (m) tested for
+ * layer k, or null for a slab layer (SOLID under walls and rooms, else SLIP). voxelize passes the
+ * floor and ceiling slabs plus one layer per cell centre; rasterize2d passes the single height z.
+ * Sets baseCellType.
+ */
+export function rasterizeLayers(plan: Floorplan, dx: number, margin: number, heights: readonly (number | null)[]): Grid {
+  const { nx, ny } = planGridSize(plan, dx, margin);
+  const nz = heights.length;
   const n = nx * ny * nz;
   const g: Grid = {
     nx, ny, nz, dx, margin,
@@ -99,6 +115,8 @@ export function voxelize(plan: Floorplan, dx: number, margin = 3): Grid {
     openingId: new Uint16Array(n),
     structural: new Uint8Array(n),
   };
+  const layers: number[] = [];
+  for (let k = 0; k < nz; k++) if (heights[k] !== null) layers.push(k);
 
   // 2D wall-band footprint (any wall), per column.
   const band = new Uint8Array(nx * ny);
@@ -115,7 +133,7 @@ export function voxelize(plan: Floorplan, dx: number, margin = 3): Grid {
         const [s, p] = wallCoords(w, f, x, y);
         if (!inWallBand(g, w, p) || s < -h || s > f.len + h) continue;
         band[i + nx * j] = 1;
-        for (let k = 1; k <= nz - 2; k++) {
+        for (const k of layers) {
           const c = idx(g, i, j, k);
           wallSolid[c] = 1;
           if (w.structural) g.structural[c] = 1;
@@ -135,8 +153,8 @@ export function voxelize(plan: Floorplan, dx: number, margin = 3): Grid {
         const [x, y] = cellCenter(g, i, j, 0);
         const [s, p] = wallCoords(w, f, x, y);
         if (!inWallBand(g, w, p) || s < o.offset || s >= o.offset + o.width) continue;
-        for (let k = 1; k <= nz - 2; k++) {
-          const z = (k - 0.5) * dx;
+        for (const k of layers) {
+          const z = heights[k]!;
           if (z < o.sill || z >= o.head) continue;
           const c = idx(g, i, j, k);
           g.openingId[c] = n0 + 1;
@@ -172,7 +190,7 @@ export function voxelize(plan: Floorplan, dx: number, margin = 3): Grid {
       for (let i = 0; i < nx; i++) {
         const col = i + nx * j;
         const c = col + nx * ny * k;
-        if (k === 0 || k === nz - 1) {
+        if (heights[k] === null) {
           g.cellType[c] = band[col] || room2d[col] ? CellType.SOLID : CellType.SLIP;
           continue;
         }
