@@ -17,21 +17,22 @@ export interface FanGpu2D {
 /**
  * 2D standing / window fan force by level: lattice force density per cell of a segment, if exactly
  * length / dx cells were forced (fanToGpu2d rescales by that ideal count over the actual count).
- * Calibrated by the GPU fan2d test (dx 0.05, margin 3, z 1.1, living_dining, still air, all openings
- * closed, 10 s per level, |u| on the axis 0.5 m ahead, mean over the last second): L1 1.22, L2 2.09,
- * L3 2.93 m/s, matching 3D fanJet (1.23 / 2.03 / 2.87) and inside L1 [0.8, 2.0], L3 [2.5, 4.5].
- * First guess [2.2e-4, 6.0e-4, 1.2e-3] gave 1.08 / 1.83 / 2.45; rescaled by (target / measured)².
+ * Lattice units of makeUnits2d (uMaxLat 0.05). Calibrated by the GPU fan2d test (dx 0.05, margin 3,
+ * z 1.1, living_dining, still air, all openings closed, 10 s per level, |u| on the axis 0.5 m ahead,
+ * mean over the last second); targets as 3D fanJet (1.23 / 2.03 / 2.87 m/s), bands L1 [0.8, 2.0],
+ * L3 [2.5, 4.5]. Measured L1 1.22, L2 2.11, L3 2.95 m/s: the uMaxLat 0.1 values (2.9e-4, 7.5e-4, 1.65e-3,
+ * which gave 1.22 / 2.09 / 2.93) scaled by (0.05 / 0.1)², with no re-tuning needed.
  */
-export const FAN_FORCE_2D: readonly [0, number, number, number] = [0, 2.9e-4, 7.5e-4, 1.65e-3];
+export const FAN_FORCE_2D: readonly [0, number, number, number] = [0, 7.25e-5, 1.875e-4, 4.125e-4];
 
 /**
- * 2D aircon thrust by level (per cell, ideal count 0.8 / dx), before the cos 30° horizontal factor.
- * NOT calibrated: an estimate from FAN_FORCE_2D (3D targets 1.5 / 2.5 / 3.5 m/s vs the standing fan's
+ * 2D aircon thrust by level (per cell, ideal count 0.8 / dx), before the cos 30° horizontal factor,
+ * in makeUnits2d lattice units. TODO(Task 20): placement and calibration of the 2D aircon. NOT calibrated: an estimate from FAN_FORCE_2D (3D targets 1.5 / 2.5 / 3.5 m/s vs the standing fan's
  * ~1.2 / 2.0 / 2.9, force ~ u², over cos 30°). The aircon2d harness diagnostic (dx 0.05, main_bed on
  * X-MB-S, still air, all closed, 10 s) measured only 0.43 / 0.88 / 0.19 m/s at 0.5 m: in a plan slice the
  * segment 0.15 m off the wall can only draw air through that gap, so the jet is starved and unsteady.
  */
-export const AIRCON_FORCE_2D: readonly [0, number, number, number] = [0, 3.5e-4, 9.5e-4, 1.9e-3];
+export const AIRCON_FORCE_2D: readonly [0, number, number, number] = [0, 8.75e-5, 2.375e-4, 4.75e-4];
 
 const STANDING_DIAMETER = 0.4;
 
@@ -56,7 +57,7 @@ export function segmentCells(f: FanGpu2D): [number, number][] {
  * The 2D actuator of `f` on a one-layer grid, or null where it has none (ceiling fans; a fan with no
  * horizontal direction). Standing: a segment of the fan's diameter across the horizontal projection of
  * dir, at the hub (x, y). Window: across the width of opening `f.openingId` (looked up in `plan`;
- * `f.diameter` without one), at the opening centre. Aircon: 0.8 m along the wall at fanToGpu's outlet centre, force scaled by the
+ * `f.diameter` without one; TODO(Task 20): callers must pass `plan` for window fans), at the opening centre. Aircon: 0.8 m along the wall at fanToGpu's outlet centre, force scaled by the
  * horizontal component of dir (cos 30°). Force is normalised per cell so thrust is resolution-independent.
  */
 export function fanToGpu2d(f: Fan, g: Grid, plan?: Floorplan): FanGpu2D | null {

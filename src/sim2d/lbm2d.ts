@@ -6,6 +6,7 @@ import { FANS2D_BYTES, packFans2d, type FanGpu2D } from './fans2d';
 import lbmSource from './lbm2d.wgsl?raw';
 
 export interface SolverParams2D {
+  /** Use makeUnits2d (src/sim2d/units2d.ts). */
   units: Units;
   cs?: number; // Smagorinsky constant, default 0.16
   tau0?: number; // override units.tau0
@@ -17,11 +18,11 @@ export interface SolverParams2D {
   spongeDepthM?: number;
   spongeSigma?: number;
   /**
-   * Mach limiter: a FLUID cell faster than uLimit (lattice; default 0.2 = 10 m/s, 0 = off) relaxes toward
-   * feq(rho, u capped at uLimit) by limitSigma (default 0.5) per step. 2D only: with no vortex stretching
-   * the near-inviscid wake and corner vortices outside the flat reach 4-8x the wind at 5 cm and drive
-   * rho to 0.45-1.5 and NaN within 20 s at SW 2.5 m/s; with the limiter SW 3 and 5 m/s run 60 / 30 s
-   * finite with rho >= 0.87. It never acts in the rest, Poiseuille or fan tests (fan cap 0.15 < 0.2).
+   * Mach limiter, a safety net only: a FLUID cell faster than uLimit (lattice; default 0.2, i.e. 20 m/s
+   * with makeUnits2d; 0 = off) relaxes toward feq(rho, u capped at uLimit) by limitSigma (default 0.5)
+   * per step. With makeUnits2d (dx 0.05, margin 6, SW, all open) it never triggers in sw2d (2.5 m/s, max
+   * 0.183); at 3 m/s it touches up to 67 outdoor wake cells (stable without it too); at 5 m/s it caps up
+   * to 397 outdoor cells and is load-bearing: without it 5 m/s goes NaN at ~15 s.
    */
   uLimit?: number;
   limitSigma?: number;

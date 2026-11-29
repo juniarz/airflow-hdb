@@ -78,3 +78,14 @@ describe('spongeSigma2d', () => {
     expect(spongeSigma2d(g, 1.5, 0.1, true).every((v) => v === 0)).toBe(true);
   });
 });
+
+describe('makeUnits2d', () => {
+  test('half the 3D lattice velocity: dt 0.5 ms and 2000 steps/s at 5 cm', async () => {
+    const { makeUnits2d, U_MAX_LAT_2D } = await import('../../src/sim2d/units2d');
+    const u = makeUnits2d(0.05);
+    expect(U_MAX_LAT_2D).toBe(0.05);
+    expect(u.dt).toBeCloseTo(5e-4, 12);
+    expect(u.stepsPerSecond).toBeCloseTo(2000, 6);
+    expect(u.uScale).toBeCloseTo(100, 9);
+  });
+});

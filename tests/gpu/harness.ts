@@ -12,6 +12,7 @@ import { Tracer, sourceCells } from '../../src/sim/tracer';
 import { roomCool } from '../../src/sim/stats';
 import { rasterize2d, setOpening2d, type Grid2D } from '../../src/sim2d/rasterize2d';
 import { LbmSolver2D, type SolverParams2D } from '../../src/sim2d/lbm2d';
+import { makeUnits2d } from '../../src/sim2d/units2d';
 import { FAN_FORCE_2D, AIRCON_FORCE_2D, fanToGpu2d, segmentCells } from '../../src/sim2d/fans2d';
 
 declare global {
@@ -771,7 +772,7 @@ async function flatSim2d(o: { speed: number; fromDeg: number; dx?: number; margi
   const device = await getDevice();
   const plan = validateFloorplan(raw);
   const grid = rasterize2d(plan, o.dx ?? 0.05, o.margin ?? 6, o.z ?? 1.1);
-  const units = makeUnits(grid.dx, 5, o.uMaxLat ?? 0.1);
+  const units = o.uMaxLat === undefined ? makeUnits2d(grid.dx) : makeUnits(grid.dx, 5, o.uMaxLat);
   const solver = await LbmSolver2D.create(device, grid, { units, ...o.params });
   if (o.openings) {
     plan.openings.forEach((_, n) => {
@@ -816,6 +817,18 @@ function placeStanding2d(grid: Grid2D, plan: Floorplan, roomId: string, minClear
     }
   }
   throw new Error(`placeStanding2d: no spot in ${roomId}`);
+}
+
+/** FLUID cells above the solver's default Mach-limiter speed (0.2 lattice) and the max lattice |u|. */
+function limiterActivity(grid: Grid2D, field: Float32Array, uLimit = 0.2) {
+  let above = 0, maxLattice = 0;
+  for (let c = 0; c < grid.cellType.length; c++) {
+    if (grid.cellType[c] !== CellType.FLUID) continue;
+    const s = Math.hypot(field[4 * c], field[4 * c + 1]);
+    if (s > uLimit) above++;
+    if (s > maxLattice) maxLattice = s;
+  }
+  return { above, maxLattice };
 }
 
 /** Inward (outside -> room) 2D flow, m²/s per metre of height, summed over the openings whose id starts with `prefix`. */
@@ -868,13 +881,22 @@ Object.assign(window.gpuTests, {
     return { t: steps, uMax, uCentre: field[4 * nx * 16], maxRelError, maxUy, profile };
   },
 
-  async stability2d(opts: { speed: number; fromDeg: number; seconds: number; dx?: number; margin?: number; z?: number }) {
+  async stability2d(opts: { speed: number; fromDeg: number; seconds: number; dx?: number; margin?: number; z?: number; sampleS?: number }) {
     const { device, grid, units, solver } = await flatSim2d({ ...opts, openings: 'all' });
     const steps = Math.round(opts.seconds * units.stepsPerSecond);
+    const chunk = Math.round((opts.sampleS ?? 5) * units.stepsPerSecond);
+    const limiter = { samples: 0, maxCellsAbove: 0, maxLattice: 0 };
+    let elapsedMs = 0;
     await device.queue.onSubmittedWorkDone();
-    const t0 = performance.now();
-    await run(device, solver, steps, 1000, 4);
-    const elapsedMs = performance.now() - t0;
+    for (let done = 0; done < steps; done += chunk) {
+      const t0 = performance.now();
+      await run(device, solver, Math.min(chunk, steps - done), 1000, 4);
+      elapsedMs += performance.now() - t0;
+      const a = limiterActivity(grid, await solver.readField());
+      limiter.samples++;
+      limiter.maxCellsAbove = Math.max(limiter.maxCellsAbove, a.above);
+      limiter.maxLattice = Math.max(limiter.maxLattice, a.maxLattice);
+    }
     const field = await solver.readField();
     const r = scan(grid, field);
     let maxIndoorU = 0;
@@ -885,7 +907,7 @@ Object.assign(window.gpuTests, {
     solver.destroy();
     const simulatedS = steps * units.dt;
     return {
-      nx: grid.nx, ny: grid.ny, cells: grid.cellType.length, steps, dx: grid.dx, simulatedS,
+      nx: grid.nx, ny: grid.ny, cells: grid.cellType.length, steps, dx: grid.dx, simulatedS, limiter,
       nonFinite: r.nonFinite, maxSpeedMs: r.maxU * units.uScale, maxIndoorSpeedMs: maxIndoorU * units.uScale,
       elapsedMs, realTimeFactor: simulatedS / (elapsedMs / 1000), mlups: (grid.cellType.length * steps) / (elapsedMs * 1000),
     };
@@ -934,14 +956,26 @@ Object.assign(window.gpuTests, {
   /** SW wind on the 2D slice, all openings open: mean inward 2D flow over the south panels. */
   async sw2d(opts: { speed: number; fromDeg: number; spinup: number; average: number; dx?: number; margin?: number; z?: number }) {
     const { device, plan, grid, units, solver } = await flatSim2d({ ...opts, openings: 'all' });
-    await run(device, solver, Math.round(opts.spinup * units.stepsPerSecond), 1000);
+    const spin = Math.round(opts.spinup * units.stepsPerSecond), spinChunk = Math.round(2 * units.stepsPerSecond);
     const samples = buildFluxSamples(plan, grid);
     const indices = sampleIndices(samples);
     const every = 100;
     const n = Math.max(1, Math.round((opts.average * units.stepsPerSecond) / every));
     const mean = new Float64Array(samples.length);
+    const limiter = { samples: 0, maxCellsAbove: 0, maxLattice: 0 };
+    const sampleLimiter = async () => {
+      const a = limiterActivity(grid, await solver.readField());
+      limiter.samples++;
+      limiter.maxCellsAbove = Math.max(limiter.maxCellsAbove, a.above);
+      limiter.maxLattice = Math.max(limiter.maxLattice, a.maxLattice);
+    };
+    for (let done = 0; done < spin; done += spinChunk) {
+      await run(device, solver, Math.min(spinChunk, spin - done), 1000);
+      await sampleLimiter();
+    }
     for (let s = 0; s < n; s++) {
       await run(device, solver, every);
+      if (s % 5 === 0) await sampleLimiter();
       // openingFlows sums rho u.n uScale dx² over FLUID sample cells; / dx gives m²/s per metre of height.
       const flows = openingFlows(samples, await solver.readCells(indices), units, grid);
       flows.forEach((f, o) => { mean[o] += f / grid.dx / n; });
@@ -951,7 +985,7 @@ Object.assign(window.gpuTests, {
     plan.openings.forEach((op, o) => { perOpening[op.id] = +mean[o].toFixed(4); });
     solver.destroy();
     return {
-      t: solver.t, nonFinite: field.nonFinite, maxSpeedMs: field.maxU * units.uScale,
+      t: solver.t, nonFinite: field.nonFinite, maxSpeedMs: field.maxU * units.uScale, limiter,
       inwardB2S: inward2d(plan, mean, 'W-B2-S'), inwardLDS: inward2d(plan, mean, 'W-LD-S'),
       inwardMBS: inward2d(plan, mean, 'W-MB-S'), inwardB3S: inward2d(plan, mean, 'W-B3-S'), perOpening,
     };
