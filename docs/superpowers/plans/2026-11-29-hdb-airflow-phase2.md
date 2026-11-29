@@ -279,3 +279,35 @@ Steps:
     - reload and see the block restored.
 - [ ] **Step 2. Implement** the furniture data, compose, the panel, and the meshes with drag and rotate handles. Reuse the fan aim-drag pattern: capture phase, and disable OrbitControls while dragging.
 - [ ] **Step 3. Verify** with vitest, tsc and the new e2e test only. Commit with the message "Add furniture blocks".
+
+### Task 22: Live wind from public APIs (execute after Task 20)
+
+**Files:** `src/wind/liveWind.ts` (new; pure parsers and the fetchers), `src/ui/liveWindPanel.ts` (new), `src/app.ts`, `src/ui/panel.ts`, `tests/unit/liveWind.test.ts`, `tests/e2e/liveWind.spec.ts`, README.md
+
+**Interfaces:**
+- Produces: `interface WindReading { fromDeg: number; speedMs: number; observedAt: string; source: 'datagov' | 'openmeteo'; label: string }`.
+- Produces the pure parsers below. Both return a reading or `{ error }` and never throw.
+  - `parseDataGov(dirJson, speedJson, stationId): WindReading | { error: string }`
+  - `parseOpenMeteo(json): WindReading | { error: string }`
+- Produces `listDataGovStations(json): { id, name }[]`.
+- Produces the fetchers. Both return `{ error }` on failure and never throw.
+  - `fetchDataGov(stationId, fetchFn = fetch)`
+  - `fetchOpenMeteo(lat, lon, fetchFn = fetch)`
+- Produces `applyFacadeFactor(r, factor): { fromDeg, speedMs, clampedFrom? }`.
+
+- [ ] **Step 1: Check the APIs.** Use curl to confirm the current response shapes and CORS headers of the data.gov.sg real-time wind endpoints (try the v2 `api-open.data.gov.sg/v2/real-time/api/wind-direction` and `wind-speed`, falling back to v1 `api.data.gov.sg/v1/environment/...`) and of Open-Meteo `/v1/forecast?current=wind_speed_10m,wind_direction_10m&wind_speed_unit=ms`. Save trimmed sample payloads as test fixtures under `tests/fixtures/`. They contain public station data only.
+- [ ] **Step 2: Write failing unit tests** using the fixtures:
+  - knots are converted to m/s;
+  - a missing station gives an error;
+  - malformed JSON gives an error;
+  - Open-Meteo is parsed;
+  - the station list is read;
+  - the façade factor and the clamp at 5 m/s work;
+  - the fetchers handle non-200 responses and rejected fetches through injected `fetchFn`s.
+- [ ] **Step 3: Implement the UI.**
+  - Add a source select, a station select (filled on first open) or lat/lon inputs, a "Fetch live wind" button, an Auto-refresh toggle (every 5 min), a façade factor slider (0.3–1.0, default 0.6), and a status line.
+  - A manual wind change turns auto-refresh off.
+  - Store settings in localStorage, never in the URL.
+  - Applying a reading goes through `setScenario`, the same path as the wind presets.
+- [ ] **Step 4: Write the e2e test.** Use Playwright `page.route` to stub both APIs with the fixtures. Check that Fetch sets the dial and speed, that an error leaves the wind unchanged and shows a message, and that a manual change turns Auto-refresh off.
+- [ ] **Step 5: Verify and commit.** Run vitest, tsc and the new e2e test only, then commit with the message "Add live wind from data.gov.sg and Open-Meteo".

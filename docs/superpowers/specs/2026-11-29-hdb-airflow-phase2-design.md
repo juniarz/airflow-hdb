@@ -136,6 +136,24 @@ The user can add solid boxes that represent furniture. Air flows around them, an
 - **Persistence.** Blocks are saved in the URL scenario and validated on decode, like fans: invalid blocks are dropped.
 - **Everything else.** Particles, the tracer, stats and fan placement treat furniture cells as SOLID automatically. The 2D solver rasterises furniture at its height.
 
+## 6. Live wind from public APIs
+
+The Wind panel gains a "Live wind" subsection. It sets the wind direction and speed from real observations.
+
+- **Sources.** A dropdown chooses between two sources. Neither needs an API key.
+  - **data.gov.sg (default).** NEA real-time wind direction and wind speed for all stations. The user picks a station from the list, with names from the API's station metadata, and the choice is remembered in localStorage. All stations are downloaded and the chosen one is used locally, so no location is sent.
+    - Speed is reported in knots; convert with × 0.5144 to get m/s.
+    - Direction is degrees the wind comes FROM, which matches `windFromDeg`.
+  - **Open-Meteo.** The user types a latitude and longitude. The app requests current `wind_speed_10m` (in m/s) and `wind_direction_10m` for those coordinates. A visible note says the coordinates are sent to Open-Meteo. Coordinates are stored only in localStorage, never in the URL hash.
+- **Applying values.**
+  - A "Fetch live wind" button applies one reading.
+  - An "Auto-refresh" toggle re-fetches every 5 minutes.
+  - When the user changes the wind by hand, auto-refresh turns off.
+  - Readings above 5 m/s are clamped to 5, and the panel shows a note with the real value.
+  - The panel shows the source, the station or coordinates, the observation timestamp and the raw values.
+- **Errors.** Network, CORS and HTTP errors, malformed payloads, and a station that is missing from a reading each show a short message and leave the wind unchanged. Nothing throws.
+- **Wind height.** Station and model wind is measured at about 10 m in open terrain, so wind at a 2nd-storey façade is usually weaker. Add an optional "scale to façade" factor, default 0.6 and adjustable from 0.3 to 1.0, with the reason given in a tooltip.
+
 ## Testing additions
 
 - **Floorplan:** the removed windows have no cells; every panel has cells at every resolution; panel widths sum to the parent width.
