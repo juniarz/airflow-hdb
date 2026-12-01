@@ -1,0 +1,462 @@
+/* ==========================================================================
+   HDB Airflow Simulator — Design Tokens
+   Three-layer token system: primitive → semantic → component
+   Generated from JSON source; import this file for CSS variable access.
+   ========================================================================== */
+
+:root {
+
+  /* ── Primitive: Colors ─────────────────────────────────────────────────── */
+
+  /* Gray scale (app-specific, not Tailwind) */
+  --color-gray-50:  #f6f7f9;
+  --color-gray-100: #eef1f5;
+  --color-gray-200: #e1e5eb;
+  --color-gray-300: #d5dae2;
+  --color-gray-400: #c4cad4;
+  --color-gray-500: #b9c0cc;
+  --color-gray-600: #8a93a3;
+  --color-gray-700: #5b6474;
+  --color-gray-800: #39404f;
+  --color-gray-900: #1f2430;
+
+  /* Accent blue */
+  --color-blue-500: #60a5fa;
+  --color-blue-600: #2563eb;
+
+  /* Warning amber */
+  --color-amber-400: #fbbf24;
+  --color-amber-500: #f59e0b;
+  --color-amber-600: #d99a1c;
+
+  /* Success teal */
+  --color-teal-600: #1a9c86;
+  --color-teal-700: #0f8a76;
+
+  /* Compass / accent gray */
+  --color-gray-450: #9aa3b2;
+
+  /* Cardinal N highlight */
+  --color-red-600: #dc2626;
+
+  /* Warm highlights */
+  --color-warm-50:  #fffdf8;
+  --color-warm-100: #fff7e6;
+  --color-warm-200: #fbf3ea;
+
+
+  /* ── Primitive: Spacing ────────────────────────────────────────────────── */
+
+  --space-px:   1px;
+  --space-1:    2px;
+  --space-2:    4px;
+  --space-3:    6px;
+  --space-4:    8px;
+  --space-5:    10px;
+  --space-6:    12px;
+  --space-8:    16px;
+  --space-9:    18px;
+  --space-10:   20px;
+  --space-12:   24px;
+  --space-14:   28px;
+  --space-16:   32px;
+  --space-24:   48px;
+
+
+  /* ── Primitive: Typography ─────────────────────────────────────────────── */
+
+  --font-xs:    10px;
+  --font-sm:    11px;
+  --font-base:  12px;
+  --font-md:    13px;
+  --font-lg:    14px;
+  --font-xl:    15px;
+  --font-2xl:   20px;
+
+  --fw-normal:   400;
+  --fw-medium:   500;
+  --fw-semibold: 600;
+
+  --lh-tight:   1.25;
+  --lh-normal:  1.3;
+  --lh-base:    1.4;
+
+
+  /* ── Primitive: Shape & Effect ─────────────────────────────────────────── */
+
+  --radius-sm:     3px;
+  --radius-default: 4px;
+  --radius-md:     6px;
+  --radius-lg:     24px;
+  --radius-full:   9999px;
+
+  --shadow-sm:  0 1px 3px rgb(0 0 0 / 0.1);
+  --shadow-md:  0 2px 8px rgb(0 0 0 / 0.25);
+  --shadow-lg:  0 2px 12px rgb(0 0 0 / 0.12);
+
+
+  /* ── Primitive: Z-Index ────────────────────────────────────────────────── */
+
+  --z-panel:    5;
+  --z-toolbar:  10;
+  --z-toast:    20;
+
+
+  /* ── Semantic: Color ───────────────────────────────────────────────────── */
+
+  /* Surfaces */
+  --color-page-bg:      var(--color-gray-100);
+  --color-panel-bg:     #fbfcfd;
+  --color-surface:      var(--color-white);
+  --color-surface-warm: var(--color-warm-100);
+  --color-surface-warm-alt: var(--color-warm-200);
+  --color-surface-paused: #fef3c7;
+
+  /* Text */
+  --color-fg-primary:   var(--color-gray-900);
+  --color-fg-secondary: var(--color-gray-700);
+  --color-fg-tertiary:  var(--color-gray-600);
+  --color-fg-disabled:  var(--color-gray-600);
+
+  /* Hover surfaces */
+  --color-surface-hover:     var(--color-gray-50);
+  --color-accent-hover:      var(--color-blue-500);
+  --color-accent-active:     var(--color-blue-700);
+
+  /* Status: stuffy (warm) */
+  --color-status-warn-bg:       rgba(255, 224, 160, 0.9);
+  --color-status-warn-border:   var(--color-amber-600);
+  --color-status-warn-text:     var(--color-amber-600);
+
+  /* Status: breezy (cool) */
+  --color-status-ok-bg:         rgba(190, 240, 230, 0.9);
+  --color-status-ok-border:     var(--color-teal-600);
+  --color-status-ok-text:       var(--color-teal-700);
+
+  /* Overlay variants (different opacity for specific components) */
+  --color-overlay-toolbar: rgba(255, 255, 255, 0.9);
+
+  /* Borders */
+  --color-border-primary:   var(--color-gray-300);
+  --color-border-secondary: var(--color-gray-400);
+  --color-border-tertiary:  var(--color-gray-500);
+
+  /* Overlays (semi-transparent) */
+  --color-overlay-card: rgba(255, 255, 255, 0.85);
+  --color-overlay-room: rgba(255, 255, 255, 0.82);
+  --color-overlay-fan:  rgba(255, 255, 255, 0.88);
+
+
+  /* ── Semantic: Spacing ─────────────────────────────────────────────────── */
+
+  --spacing-panel-x:    var(--space-3);
+  --spacing-panel-y:    var(--space-1);
+  --spacing-section:    var(--space-8);
+  --spacing-row:        var(--space-2);
+  --spacing-card-pad:   var(--space-3);
+  --spacing-card-gap:   var(--space-2);
+
+
+  /* ── Semantic: Typography ──────────────────────────────────────────────── */
+
+  --font-label:   var(--font-xs);
+  --font-caption: var(--font-sm);
+  --font-base-ui: var(--font-base);
+  --font-md-ui:   var(--font-md);
+  --font-heading: var(--font-xl);
+
+
+  /* ── Component: Panel ──────────────────────────────────────────────────── */
+
+  --panel-bg:           var(--color-panel-bg);
+  --panel-border:       var(--color-border-primary);
+  --panel-width:        300px;
+  --panel-padding-x:    var(--spacing-panel-x);
+  --panel-padding-y:    var(--spacing-panel-y);
+  --panel-padding-bottom: var(--space-10);
+  --panel-color:        var(--color-fg-primary);
+
+
+  /* ── Component: Section Title ──────────────────────────────────────────── */
+
+  --section-title-size:     var(--font-sm);
+  --section-title-transform: uppercase;
+  --section-title-letter:   0.06em;
+  --section-title-color:    var(--color-fg-secondary);
+
+
+  /* ── Component: Row ────────────────────────────────────────────────────── */
+
+  --row-gap: var(--spacing-row);
+
+
+  /* ── Component: Button ─────────────────────────────────────────────────── */
+
+  --button-bg:          var(--color-surface);
+  --button-border:      var(--color-border-secondary);
+  --button-radius:      var(--radius-default);
+  --button-padding-x:   var(--space-3);
+  --button-padding-y:   var(--space-1);
+  --button-color:       var(--color-fg-primary);
+
+  --button-hover-bg:    var(--color-surface-hover);
+
+  --button-active-bg:       var(--color-accent);
+  --button-active-border:   var(--color-accent);
+  --button-active-color:    var(--color-white);
+
+
+  /* ── Component: Card ───────────────────────────────────────────────────── */
+
+  --card-bg:          var(--color-surface);
+  --card-border:      var(--color-border-primary);
+  --card-radius:      var(--radius-default);
+  --card-padding:     var(--spacing-card-pad);
+  --card-shadow:      var(--shadow-sm);
+
+
+  /* ── Component: Input ──────────────────────────────────────────────────── */
+
+  --input-number-bg:       var(--color-surface);
+  --input-number-border:   var(--color-border-secondary);
+  --input-number-radius:   var(--radius-sm);
+  --input-number-pad:      1px 4px;
+
+
+  /* ── Component: Range Input ────────────────────────────────────────────── */
+
+  --range-width: 100%;
+
+
+  /* ── Component: Openings List ──────────────────────────────────────────── */
+
+  --openings-border:      var(--color-border-primary);
+  --openings-radius:      var(--radius-default);
+  --openings-padding:     var(--space-1) var(--space-2);
+  --openings-bg:          var(--color-surface);
+  --openings-max-height:  150px;
+
+  --openings-title-weight: var(--fw-semibold);
+  --openings-title-size:   var(--font-base);
+
+  --openings-row-size:     var(--font-base);
+  --openings-row-padding:  var(--space-2) 0 var(--space-1) var(--space-2);
+
+  --openings-panel-indent:  var(--space-6);
+
+
+  /* ── Component: Stats Table ────────────────────────────────────────────── */
+
+  --stats-size:        var(--font-base);
+  --stats-text-align-r: right;
+  --stats-first-col-l: left;
+
+  --stats-cell-padding-x: var(--space-1);
+  --stats-cell-padding-y: var(--space-1);
+
+  --stats-rate-warn-color:  var(--color-status-warn-text);
+  --stats-rate-ok-color:    var(--color-status-ok-text);
+
+
+  /* ── Component: Note ───────────────────────────────────────────────────── */
+
+  --note-size:      var(--font-base);
+  --note-color:     var(--color-status-warn-text);
+
+
+  /* ── Component: Fan List ───────────────────────────────────────────────── */
+
+  --fan-list-max-height:   240px;
+
+  --fan-row-border:        var(--color-border-primary);
+  --fan-row-radius:        var(--radius-default);
+  --fan-row-padding:       var(--spacing-card-pad);
+  --fan-row-gap:           var(--spacing-card-gap);
+  --fan-row-bg:            var(--color-surface);
+  --fan-row-size:          var(--font-base);
+  --fan-row-cursor:        pointer;
+
+  --fan-row-selected-border: var(--color-amber-500);
+  --fan-row-selected-bg:     var(--color-surface-warm);
+
+  --fan-props-size:   var(--font-label);
+  --fan-power-size:   var(--font-label);
+  --fan-power-pad:    1px 4px;
+
+  --fan-speed-btn-w:  22px;
+  --fan-speed-btn-pad: 1px 0;
+  --fan-speed-btn-fs:  13px;
+  --fan-speed-btn-fw:   var(--fw-semibold);
+
+
+  /* ── Component: Furniture Row ──────────────────────────────────────────── */
+
+  --furn-list-max-height:    280px;
+
+  --furn-row-border:         var(--color-border-primary);
+  --furn-row-radius:         var(--radius-default);
+  --furn-row-padding:        var(--spacing-card-pad);
+  --furn-row-gap:            var(--spacing-card-gap);
+  --furn-row-bg:             var(--color-surface);
+  --furn-row-size:           var(--font-base);
+
+  --furn-row-selected-border: var(--color-teal-600);
+  --furn-row-selected-bg:     var(--color-surface-warm-alt);
+
+  --furn-lock-size:    var(--font-base);
+  --furn-field-size:   var(--font-sm);
+  --furn-field-width:  52px;
+
+  --furn-name-w:       60px !important;
+  --fan-name-w:        60px !important;
+
+
+  /* ── Component: Name/Number Inputs ─────────────────────────────────────── */
+
+  --input-name-border:      var(--color-gray-400);
+  --input-name-radius:      var(--radius-sm);
+  --input-name-bg:          var(--color-surface);
+  --input-name-pad:         1px 4px;
+  --input-name-size:        var(--font-sm);
+  --input-name-width-num:   50px;
+
+  --input-power-w:     100px;
+
+
+  /* ── Component: Select ─────────────────────────────────────────────────── */
+
+  --select-disabled-color: var(--color-fg-disabled);
+
+
+  /* ── Component: Hint ───────────────────────────────────────────────────── */
+
+  --hint-size:   var(--font-label);
+  --hint-color:  var(--color-fg-secondary);
+
+
+  /* ── Component: Performance Busy ───────────────────────────────────────── */
+
+  --perf-busy-color: var(--color-accent);
+
+
+  /* ── Component: Toast ──────────────────────────────────────────────────── */
+
+  --toast-padding-x:   var(--space-3);
+  --toast-padding-y:   var(--space-2);
+  --toast-radius:      var(--radius-md);
+  --toast-bg:          var(--color-gray-900);
+  --toast-color:       var(--color-white);
+  --toast-size:        var(--font-md);
+  --toast-shadow:      var(--shadow-md);
+  --toast-gap:         var(--space-2);
+
+
+  /* ── Component: Simulation Toolbar ─────────────────────────────────────── */
+
+  --simtoolbar-padding-x:   var(--space-4);
+  --simtoolbar-padding-y:   var(--space-3);
+  --simtoolbar-radius:      var(--radius-lg);
+  --simtoolbar-bg:          var(--color-overlay-toolbar);
+  --simtoolbar-shadow:      var(--shadow-lg);
+  --simtoolbar-gap:         var(--space-4);
+  --simtoolbar-size:        var(--font-md);
+  --simtoolbar-zindex:      var(--z-toolbar);
+
+  --simtoolbar-btn-w:       36px;
+  --simtoolbar-btn-h:       32px;
+  --simtoolbar-btn-border:  var(--color-border-secondary);
+  --simtoolbar-btn-radius:  var(--radius-lg);
+  --simtoolbar-btn-bg:      var(--color-surface);
+  --simtoolbar-btn-fs:      var(--simtoolbar-size);
+  --simtoolbar-btn-color:   var(--color-fg-primary);
+  --simtoolbar-btn-padding: 0 var(--space-2);
+
+  --simtoolbar-btn-hover-bg: var(--color-surface-hover);
+
+  --simtoolbar-btn-active-bg:     var(--color-accent);
+  --simtoolbar-btn-active-border: var(--color-accent);
+  --simtoolbar-btn-active-color:  var(--color-white);
+
+  --simtoolbar-btn-paused-bg:     var(--color-surface-paused);
+  --simtoolbar-btn-paused-border: var(--color-amber-500);
+
+  --simtoolbar-divider-color: var(--color-border-secondary);
+
+  --simtoolbar-hint-size:   var(--font-label);
+  --simtoolbar-hint-color:  var(--color-fg-tertiary);
+
+
+  /* ── Component: HUD ────────────────────────────────────────────────────── */
+
+  --hud-bg:          var(--color-overlay-card);
+  --hud-radius:      var(--radius-md);
+  --hud-padding-x:   var(--space-3);
+  --hud-padding-y:   var(--space-2);
+  --hud-color:       var(--color-fg-primary);
+  --hud-font-weight: var(--fw-semibold);
+
+  --hud-size:       var(--font-md);
+
+
+  /* ── Component: Room Label (3D overlay) ────────────────────────────────── */
+
+  --roomlabel-bg:         var(--color-overlay-room);
+  --roomlabel-color:      var(--color-fg-primary);
+  --roomlabel-border:     var(--color-gray-400);
+  --roomlabel-radius:     var(--radius-default);
+  --roomlabel-size:       var(--font-xs);
+  --roomlabel-lh:         var(--lh-tight);
+  --roomlabel-pad-x:      6px;
+  --roomlabel-pad-y:      2px;
+
+  --roomlabel-rate-warn-bg:       var(--color-status-warn-bg);
+  --roomlabel-rate-warn-border:   var(--color-status-warn-border);
+
+  --roomlabel-rate-ok-bg:         var(--color-status-ok-bg);
+  --roomlabel-rate-ok-border:     var(--color-status-ok-border);
+
+
+  /* ── Component: Fan Label (3D overlay) ─────────────────────────────────── */
+
+  --fanlabel-bg:          var(--color-overlay-fan);
+  --fanlabel-color:       var(--color-fg-primary);
+  --fanlabel-border:      var(--color-gray-500);
+  --fanlabel-radius:      var(--radius-sm);
+  --fanlabel-size:        var(--font-xs);
+  --fanlabel-lh:          var(--lh-normal);
+  --fanlabel-pad-x:       5px;
+  --fanlabel-pad-y:       1px;
+
+  --fanlabel-selected-bg:     var(--color-surface-warm);
+  --fanlabel-selected-border: var(--color-amber-500);
+  --fanlabel-selected-fw:     var(--fw-semibold);
+
+
+  /* ── Body / Page ───────────────────────────────────────────────────────── */
+
+  --body-bg:          var(--color-page-bg);
+  --body-font-size:   var(--font-md);
+  --body-line-height: var(--lh-base);
+  --body-font-family: system-ui, -apple-system, sans-serif;
+
+
+  /* ── Error / Status screens ────────────────────────────────────────────── */
+
+  --error-bg:           var(--color-gray-50);
+  --error-color:        var(--color-fg-primary);
+  --error-heading-size: var(--font-2xl);
+  --error-msg-size:     var(--font-md);
+
+
+  /* ── Animation durations ───────────────────────────────────────────────── */
+
+  --duration-fast:   100ms;
+  --duration-normal: 150ms;
+  --duration-slow:   200ms;
+
+
+  /* ── Transitions ───────────────────────────────────────────────────────── */
+
+  --transition-colors:    color var(--duration-fast), background-color var(--duration-fast), border-color var(--duration-fast);
+  --transition-all-fast:  all var(--duration-fast) ease;
+}
